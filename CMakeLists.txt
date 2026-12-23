@@ -1,3 +1,17 @@
+# == DO NOT EDIT THE FOLLOWING LINES for the Raspberry Pi Pico VS Code Extension to work ==
+if(WIN32)
+    set(USERHOME $ENV{USERPROFILE})
+else()
+    set(USERHOME $ENV{HOME})
+endif()
+set(sdkVersion 2.3.1)
+set(toolchainVersion 15_2_Rel1)
+set(picotoolVersion 2.3.1)
+set(picoVscode ${USERHOME}/.pico-sdk/cmake/pico-vscode.cmake)
+if (WIN32 AND EXISTS ${picoVscode})   # (elsewhere it would replace the SDK given in PICO_SDK_PATH)
+    include(${picoVscode})
+endif()
+# ====================================================================================
 #
 # frank-quake2 — Quake II for the RP2350, on frank-sdk
 #
