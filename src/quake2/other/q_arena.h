@@ -20,6 +20,8 @@ int		Q_Arena_FreeSize (void);
 int		Q_Arena_Largest (void);				// largest allocation possible, bytes
 int		Q_Arena_Count (void);				// number of blocks (free + used)
 int		Q_Arena_Contains (void *p);
+void	*Q_Arena_Base (void);	// RP2350: the menus over the game borrow from it
+void	Q_Arena_Release (void);	// back to the C heap, before the engine starts
 extern void	(*q_arena_purge) (void);
 void	Q_Arena_Dump (int minsize);	// frees caches when an allocation fails
 

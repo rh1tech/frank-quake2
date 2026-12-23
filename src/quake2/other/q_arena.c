@@ -38,6 +38,7 @@ static int		arena_peak;
 static int		arena_blocks;
 static arena_blk_t	arena_head;		// sentinel
 static int		arena_ready;
+static void		*arena_mem;	// as heap_caps_malloc gave it
 
 static void blk_unlink (arena_blk_t *b)
 {
@@ -85,9 +86,12 @@ int Q_Arena_InitAt (void *mem, int size)
 // for the C heap (task stacks, drivers, stdio...).
 int Q_Arena_Init (int want, int leave)
 {
-	int size = (int)heap_caps_get_largest_free_block (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) - leave;
+	int size;
 	void *m;
 
+	if (arena_ready)
+		return arena_total;	// RP2350: reserved before the menus, which borrow from it
+	size = (int)heap_caps_get_largest_free_block (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) - leave;
 	if (want > 0 && (size <= 0 || size > want))
 		size = want;
 	m = heap_caps_malloc (size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -96,6 +100,7 @@ int Q_Arena_Init (int want, int leave)
 		ESP_LOGE (TAG, "cannot reserve %d bytes", size);
 		return 0;
 	}
+	arena_mem = m;
 	return Q_Arena_InitAt (m, size);
 }
 
@@ -319,6 +324,19 @@ int Q_Arena_Largest (void)
 int Q_Arena_Count (void)
 {
 	return arena_blocks;
+}
+
+void Q_Arena_Release (void)
+{
+	if (!arena_ready)
+		return;
+	arena_ready = 0;
+	heap_caps_free (arena_mem);
+}
+
+void *Q_Arena_Base (void)
+{
+	return arena_base;
 }
 
 int Q_Arena_Contains (void *p)

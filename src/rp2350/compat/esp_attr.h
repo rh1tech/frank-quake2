@@ -10,7 +10,7 @@
 #define IRAM_ATTR __attribute__((section(".time_critical.q2"), noinline))
 
 /* Q2_COLD: stays in flash even in a file whose code runs from SRAM
- * (memmap_quake2.ld keeps .flashtext in flash) */
+ * (the linker script, CMakeLists.txt, keeps .flashtext in flash) */
 #define Q2_COLD __attribute__((section(".flashtext.q2"), noinline))
 
 /* Q2_SCRATCH: a small hot function in SCRATCH_X (the 4 KB SRAM bank of the

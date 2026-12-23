@@ -20,7 +20,7 @@ import argparse
 import struct
 import sys
 
-PARTITION_SIZE = 0x1000000 - 0x1C0000   # 16 MB flash - Q2_ASSETS_OFFSET
+PARTITION_SIZE = 0xFBF000 - 0x1C0000    # Q2_ASSETS_END (below frank-kickstart) - Q2_ASSETS_OFFSET
 ALIGN = 16
 IN_PSRAM = {"models/monsters/boss3/jorg/tris.md2"}
 

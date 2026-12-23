@@ -1,210 +1,93 @@
 #
-# frank-quake2 — Quake II for RP2350 (FRANK / Murmulator M2 boards)
+# frank-quake2 — Quake II for the RP2350, on frank-sdk
 #
 # Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
 #
 # Licensed under the GNU General Public License v3.0 or later.
 # The engine (src/quake2) is id Software's Quake II, GPL-2.0-or-later.
 #
+cmake_minimum_required(VERSION 3.19)
 
-cmake_minimum_required(VERSION 3.13)
-
-# M2: Murmulator 2 (HSTX HDMI on GPIO 12-19, I2S DAC on 9-11, SD on SPI0).
-# Z0: Waveshare RP2350-PiZero (PIO HDMI on GPIO 32-39, an I2S module on
-#     10-12, SD on SPI1); I2S sound only.
-set(BOARD_VARIANT "M2" CACHE STRING "Board: M2 or Z0")
-set_property(CACHE BOARD_VARIANT PROPERTY STRINGS M2 Z0)
-if(BOARD_VARIANT STREQUAL "M2")
-    set(PICO_BOARD frank_m2_rp2350b)
-elseif(BOARD_VARIANT STREQUAL "Z0")
-    set(PICO_BOARD frank_z0_rp2350b)
-else()
-    message(FATAL_ERROR "BOARD_VARIANT must be M2 or Z0")
-endif()
-set(PICO_BOARD_HEADER_DIRS ${CMAKE_CURRENT_LIST_DIR}/boards)
-set(CPU_SPEED "504" CACHE STRING "CPU clock in MHz: 252, 378, 504")
-# Tuned on the frank-castle dev board with the diag firmware ('r' sweeps the
-# PSRAM read delay, 'f' the flash one); use 133 MHz PSRAM if a board misbehaves.
-# Z0: untuned yet, 133 MHz (504 / 4 = 126) with the derived read delay.
-if(BOARD_VARIANT STREQUAL "Z0")
-    set(PSRAM_SPEED_DEFAULT "133")
-    set(PSRAM_RXDELAY_DEFAULT "")
-else()
-    set(PSRAM_SPEED_DEFAULT "168")
-    set(PSRAM_RXDELAY_DEFAULT "6")
-endif()
-set(PSRAM_SPEED "${PSRAM_SPEED_DEFAULT}" CACHE STRING "PSRAM max frequency in MHz: 84, 100, 133, 168")
-set(PSRAM_RXDELAY "${PSRAM_RXDELAY_DEFAULT}" CACHE STRING "PSRAM read sampling delay override (empty: derived from the clock)")
-set(FLASH_SPEED "126" CACHE STRING "Flash chip max frequency in MHz")
-set(FLASH_RXDELAY "5" CACHE STRING "Flash read sampling delay override (empty: derived from the clock)")
-# The model/skin image (tools/mkassets.py) is flashed here; the firmware must end below it.
-set(Q2_ASSETS_OFFSET "0x1C0000" CACHE STRING "Flash offset of the asset image")
-set(Q2_SAMPLE_RATE "11025" CACHE STRING "Sound output rate: 11025 or 22050")
-# One output per build: I2S (the board's DAC, GPIO 9-11) or HDMI audio
-# (44.1 kHz data islands, 4x the 11025 Hz mix)
-set(AUDIO_TYPE "I2S" CACHE STRING "Audio output: I2S or HDMI")
-set_property(CACHE AUDIO_TYPE PROPERTY STRINGS I2S HDMI)
-if(NOT AUDIO_TYPE STREQUAL "I2S" AND NOT AUDIO_TYPE STREQUAL "HDMI")
-    message(FATAL_ERROR "AUDIO_TYPE must be I2S or HDMI")
-endif()
-if(AUDIO_TYPE STREQUAL "HDMI" AND NOT Q2_SAMPLE_RATE STREQUAL "11025")
-    message(FATAL_ERROR "HDMI audio needs Q2_SAMPLE_RATE 11025 (a quarter of 44.1 kHz)")
-endif()
-# 3: the game never waits for vsync to free a buffer, but the 76.8 KB it
-# takes leaves no room for the z-buffer in SRAM, which is worth more
-set(Q2_FB_COUNT "2" CACHE STRING "8-bit framebuffers in SRAM: 2 or 3")
-# Native USB is always the keyboard/mouse host; debug console is UART0 (GPIO0/1).
-set(USB_HID_ENABLED ON)
-
-if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE Release)
+# The board: the frank-sdk boards with HDMI and 8 MB of PSRAM (frank-sdk/boards/*.yaml)
+set(QUAKE2_BOARDS M1 M2 NA NB FZ FN Z0 OP TW AF OL PB C2)
+set(FRANK_BOARD "M2" CACHE STRING "Board: ${QUAKE2_BOARDS}")
+string(TOUPPER "${FRANK_BOARD}" FRANK_BOARD)
+if(NOT FRANK_BOARD IN_LIST QUAKE2_BOARDS)
+    message(FATAL_ERROR "frank-quake2: FRANK_BOARD must be one of ${QUAKE2_BOARDS}")
 endif()
 
-if(CPU_SPEED GREATER_EQUAL 504)
-    set(CPU_VOLTAGE "VREG_VOLTAGE_1_65")
-elseif(CPU_SPEED GREATER_EQUAL 378)
+# frank-sdk: the submodule, or a checkout next to it while both change
+set(FRANK_SDK_PATH "${CMAKE_CURRENT_LIST_DIR}/frank-sdk" CACHE PATH "frank-sdk checkout")
+
+# The USB ports. Where the native port is the only USB host it is the
+# keyboard's, mouse's and pads': no console on M1/M2/OP/PB (their UART0 pins
+# are a PS/2 port), the UART on NA/NB/TW/OL. A bench build takes
+# -DFRANK_CONSOLE=usb (the native port is then the console, PS/2 the
+# keyboard). FN, FZ, AF, Z0 have the host on PIO-USB: no console there.
+if(NOT DEFINED FRANK_CONSOLE)
+    if(FRANK_BOARD MATCHES "^(M1|M2|OP|PB|FN|FZ|AF|Z0)$")
+        set(FRANK_CONSOLE none CACHE STRING "Console: usb, uart or none")
+    elseif(FRANK_BOARD MATCHES "^(NA|NB|TW|OL)$")
+        set(FRANK_CONSOLE uart CACHE STRING "Console: usb, uart or none")
+    endif()
+endif()
+if(NOT DEFINED FRANK_USB_HOST AND FRANK_BOARD MATCHES "^(M1|M2|OP|PB|NA|NB|TW|OL)$")
+    if(FRANK_CONSOLE STREQUAL "usb")
+        set(FRANK_USB_HOST none CACHE STRING "USB host: native, pio or none")
+    else()
+        set(FRANK_USB_HOST native CACHE STRING "USB host: native, pio or none")
+    endif()
+endif()
+
+include(${FRANK_SDK_PATH}/cmake/board.cmake)
+
+set(FRANK_VIDEO_OUT "hdmi" CACHE STRING "Video output: hdmi")
+if(NOT FRANK_VIDEO_OUT STREQUAL "hdmi" OR FRANK_HDMI_BACKEND STREQUAL "murm")
+    message(FATAL_ERROR "frank-quake2: the picture is HDMI, on the HSTX or the PIO")
+endif()
+
+# The clocks: 378 MHz at least, 504 by default. The image starts at the safe
+# ones, 378 / 66 / 66 MHz (CPU / PSRAM / flash); the settings' (504 and the
+# board's own memory speeds) are put to work at the start (q2_cfg.c).
+# PIO HDMI wants a multiple of 252: 504 only.
+set(QUAKE2_CPU_FIXED 0)
+set(CPU_SPEED 378)
+set(QUAKE2_PIO 0)
+if(FRANK_HDMI_BACKEND MATCHES "^(pio|lut)$" OR FRANK_BOARD MATCHES "^(M1|Z0)$")
+    set(CPU_SPEED 504)
+    set(QUAKE2_CPU_FIXED 1)
+    set(QUAKE2_PIO 1)
+endif()
+if(CPU_SPEED GREATER_EQUAL 500)
     set(CPU_VOLTAGE "VREG_VOLTAGE_1_60")
 else()
     set(CPU_VOLTAGE "VREG_VOLTAGE_1_50")
 endif()
 
-# clk_peri (UART, SD card SPI): 0 keeps the 48 MHz USB PLL (SPI 24 MHz at most)
-set(PERI_SPEED "168" CACHE STRING "clk_peri in MHz, from clk_sys (0: 48 MHz from the USB PLL)")
-set(SD_SPEED "42" CACHE STRING "SD card SPI clock in MHz (clk_peri / an even divider)")
-if(BOARD_VARIANT STREQUAL "Z0")
-    set(SD_SPI_BUS spi1)
-    set(SD_PIN_SCK 30)
-    set(SD_PIN_MOSI 31)
-    set(SD_PIN_MISO 40)
-    set(SD_PIN_CS 43)
-    set(I2S_DATA_PIN 10)
-    set(I2S_CLK_PIN 11) # and LRCK 12
-    set(I2S_PIO pio1)   # pio0 is the video's, its GPIO window starts at 16
-    set(Q2_VIDEO_PIO 1)
-else()
-    set(SD_SPI_BUS spi0)
-    set(SD_PIN_SCK 6)
-    set(SD_PIN_MOSI 7)
-    set(SD_PIN_MISO 4)
-    set(SD_PIN_CS 5)
-    set(I2S_DATA_PIN 9)
-    set(I2S_CLK_PIN 10)
-    set(I2S_PIO pio0)
-    set(Q2_VIDEO_PIO 0)
-    # a test of the Z0's PIO HDMI driver on an M2 (its HDMI pins, the
-    # frank-msx M2 layout: clock pair first, RGB, the pairs inverted)
-    option(M2_VIDEO_PIO "M2: PIO HDMI instead of HSTX (to test the Z0 video)" OFF)
-    if(M2_VIDEO_PIO)
-        set(Q2_VIDEO_PIO 1)
-        set(HDMI_PIO_DEFINES HDMI_PIO_BASE_PIN=12 HDMI_PIO_Z0_LAYOUT=0)
-    endif()
+# The models and skins (q2_assets_flash.c, or tools/mkassets.py on a PC) go to
+# the flash from here: the firmware must end below it.
+set(Q2_ASSETS_OFFSET "0x1C0000" CACHE STRING "Flash offset of the asset image")
+# The image ends here at most (or at the chip's end, if smaller): frank-kickstart keeps
+# the installed firmware's sector 0 at 0xFBF000 and itself at 0xFC0000-0xFFFFFF.
+set(Q2_ASSETS_END "0xFBF000" CACHE STRING "Flash offset where the asset image must end (4 KB aligned)")
+
+# version.txt: "2 0" is 2.00
+file(READ "${CMAKE_CURRENT_LIST_DIR}/version.txt" _v)
+string(REGEX MATCHALL "[0-9]+" _v "${_v}")
+list(GET _v 0 _major)
+list(GET _v 1 _minor)
+math(EXPR _minor "${_minor}")
+if(_minor LESS 10)
+    set(_minor "0${_minor}")
 endif()
+set(FRANK_VERSION "${_major}.${_minor}")
 
-include(pico_sdk_import.cmake)
-
+include(${FRANK_SDK_DIR}/pico_sdk_import.cmake)
 project(frank-quake2 C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
-
-file(READ "${CMAKE_CURRENT_LIST_DIR}/version.txt" Q2_VERSION_RAW)
-string(STRIP "${Q2_VERSION_RAW}" Q2_VERSION_RAW)
-string(REGEX REPLACE "[ \t]+" ";" Q2_VERSION_PARTS "${Q2_VERSION_RAW}")
-list(GET Q2_VERSION_PARTS 0 Q2_VERSION_MAJOR)
-list(GET Q2_VERSION_PARTS 1 Q2_VERSION_MINOR)
-if(Q2_VERSION_MINOR LESS 10)
-    set(Q2_VERSION "${Q2_VERSION_MAJOR}.0${Q2_VERSION_MINOR}")
-else()
-    set(Q2_VERSION "${Q2_VERSION_MAJOR}.${Q2_VERSION_MINOR}")
-endif()
-
 pico_sdk_init()
-
-# ---------------------------------------------------------------------
-# Drivers (shared with the other FRANK ports)
-# ---------------------------------------------------------------------
-add_subdirectory(drivers/fatfs)
-add_subdirectory(drivers/sdcard)
-add_subdirectory(drivers/usbhid)
-add_subdirectory(drivers/audio)
-
-if(Q2_VIDEO_PIO)
-    set(VIDEO_SOURCES drivers/hdmi_pio/hdmi_pio.c drivers/hdmi/hstx_packet.c)
-else()
-    set(VIDEO_SOURCES
-        drivers/hdmi/psx_video.c
-        drivers/hdmi/hstx_packet.c
-        drivers/hdmi/hstx_data_island_queue.c
-    )
-endif()
-# the PIO HDMI's IRQ code must stay in SRAM: no loops turned into newlib calls
-set_source_files_properties(drivers/hdmi_pio/hdmi_pio.c PROPERTIES COMPILE_OPTIONS "-fno-tree-loop-distribute-patterns")
-add_library(drivers STATIC
-    drivers/psram_init.c
-    drivers/psram_allocator.c
-    drivers/psram_heap.c
-    drivers/dlmalloc.c
-    ${VIDEO_SOURCES}
-)
-target_include_directories(drivers PUBLIC drivers drivers/hdmi drivers/hdmi_pio)
-target_link_libraries(drivers PUBLIC pico_stdlib hardware_dma hardware_irq hardware_clocks hardware_gpio hardware_pio)
-set_source_files_properties(drivers/dlmalloc.c PROPERTIES COMPILE_DEFINITIONS
-    "ONLY_MSPACES=1;HAVE_MMAP=0;HAVE_MORECORE=0;NO_MALLOC_STATS=1;USE_LOCKS=0;ABORT_ON_ASSERT_FAILURE=0;MALLOC_FAILURE_ACTION=;LACKS_SYS_MMAN_H=1;LACKS_UNISTD_H=1;LACKS_SYS_PARAM_H=1"
-)
-target_compile_definitions(drivers PUBLIC
-    ${HDMI_PIO_DEFINES}
-    PSRAM_MAX_FREQ_MHZ=${PSRAM_SPEED}
-    $<$<BOOL:${PSRAM_RXDELAY}>:PSRAM_RXDELAY=${PSRAM_RXDELAY}>
-    PSXV_PIN_BASE=12
-    $<$<BOOL:${PSRAM_COOLDOWN}>:PSRAM_COOLDOWN=${PSRAM_COOLDOWN}>
-)
-
-set(Q2_DEFINES
-    BOARD_${BOARD_VARIANT}
-    CPU_CLOCK_MHZ=${CPU_SPEED}
-    CPU_VOLTAGE=${CPU_VOLTAGE}
-    PERI_CLOCK_MHZ=${PERI_SPEED}
-    PSRAM_MAX_FREQ_MHZ=${PSRAM_SPEED}
-    $<$<BOOL:${PSRAM_RXDELAY}>:PSRAM_RXDELAY=${PSRAM_RXDELAY}>
-    FLASH_MAX_FREQ_MHZ=${FLASH_SPEED}
-    $<$<BOOL:${FLASH_RXDELAY}>:FLASH_RXDELAY=${FLASH_RXDELAY}>
-    PICO_AUDIO_I2S_DATA_PIN=${I2S_DATA_PIN}
-    PICO_AUDIO_I2S_CLOCK_PIN_BASE=${I2S_CLK_PIN}
-    Q2_VERSION="${Q2_VERSION}"
-    Q2_ASSETS_OFFSET=${Q2_ASSETS_OFFSET}
-    Q2_SAMPLE_RATE=${Q2_SAMPLE_RATE}
-    Q2_AUDIO_${AUDIO_TYPE}=1
-    Q2_VIDEO_PIO=${Q2_VIDEO_PIO}
-    Q2_I2S_PIO=${I2S_PIO}
-    Q2_FB_COUNT=${Q2_FB_COUNT}
-)
-
-# Board bring-up and the C heap, shared by the diag and game firmware
-add_library(q2_platform STATIC
-    src/common/font6x8.c
-    src/common/fbcon.c
-    src/rp2350/platform.c
-    src/rp2350/uart_buffered.c
-    src/rp2350/q2_malloc.c
-)
-target_include_directories(q2_platform PUBLIC src/common src/rp2350 src/rp2350/compat)
-target_compile_definitions(q2_platform PUBLIC ${Q2_DEFINES})
-target_link_libraries(q2_platform PUBLIC
-    pico_stdlib pico_multicore hardware_clocks hardware_vreg hardware_watchdog
-    drivers fatfs sdcard usbhid audio_driver)
-
-# ---------------------------------------------------------------------
-# Phase 0: hardware bring-up firmware
-# ---------------------------------------------------------------------
-if(NOT Q2_VIDEO_PIO) # the diag firmware is HSTX only
-add_executable(frank-quake2-diag src/diag/diag_main.c)
-target_link_libraries(frank-quake2-diag q2_platform)
-target_link_options(frank-quake2-diag PRIVATE -Wl,--wrap=panic
-    -Wl,--defsym=__q2_assets_offset=${Q2_ASSETS_OFFSET})
-pico_set_linker_script(frank-quake2-diag ${CMAKE_CURRENT_SOURCE_DIR}/memmap_quake2.ld)
-pico_enable_stdio_usb(frank-quake2-diag 0)
-pico_enable_stdio_uart(frank-quake2-diag 1)
-pico_add_extra_outputs(frank-quake2-diag)
-endif()
+add_subdirectory(${FRANK_SDK_PATH} frank-sdk)
 
 # ---------------------------------------------------------------------
 # The engine: Quake II from the ESP32-S3 port (quake2generic lineage),
@@ -248,14 +131,31 @@ set(Q2_CORE_SOURCES
 )
 list(TRANSFORM Q2_CORE_SOURCES PREPEND ${Q2_DIR}/)
 
+
+# Where a USB host or the SDIO shares the SRAM, fewer model vertices are worked on in it
+set(Q2_SRAM_VERTS 384)
+if(NOT FRANK_USB_HOST STREQUAL "none" AND NOT FRANK_BOARD MATCHES "^(M1|M2)$")
+    set(Q2_SRAM_VERTS 280)
+    if(FRANK_BOARD STREQUAL "AF")   # its SDIO, codec and PIO USB together
+        set(Q2_SRAM_VERTS 128)
+    endif()
+endif()
+set(Q2_DEFINES
+    Q2_SRAM_VERTS=${Q2_SRAM_VERTS}
+    ESP_PLATFORM=1 PLATFORM_RP2350=1
+    FRANK_VERSION="${FRANK_VERSION}"
+    Q2_ASSETS_OFFSET=${Q2_ASSETS_OFFSET}
+    Q2_ASSETS_END=${Q2_ASSETS_END}
+    Q2_VIDEO_PIO=${QUAKE2_PIO}
+    QUAKE_HEAP_RESERVE=196608)
+
 add_library(quake2_core OBJECT ${Q2_CORE_SOURCES} ${Q2_REF_SOFT_SOURCES} ${Q2_GAME_SOURCES})
-target_include_directories(quake2_core PRIVATE ${Q2_DIR} src/rp2350/compat src/rp2350 src/common)
+target_include_directories(quake2_core PRIVATE ${Q2_DIR} src/rp2350/compat src/rp2350)
 # ESP_PLATFORM: the ESP32 code paths of the engine (pak handle pool, big
 # stdio buffers, EXT_RAM_BSS tables in PSRAM) apply here as they are.
 # QUAKE_HEAP_RESERVE: PSRAM left to the C heap next to the engine arena
 # (stdio buffers of the open paks, FatFs cluster maps, the profiler)
-target_compile_definitions(quake2_core PRIVATE ESP_PLATFORM=1 PLATFORM_RP2350=1 ${Q2_DEFINES}
-    QUAKE_HEAP_RESERVE=196608)
+target_compile_definitions(quake2_core PRIVATE ${Q2_DEFINES})
 # 1997 C: no warnings. The engine expects signed chars (ARM's are unsigned).
 # -fsingle-precision-constant: the FPU is single precision only.
 target_compile_options(quake2_core PRIVATE -w -fsigned-char -fno-strict-aliasing
@@ -265,37 +165,84 @@ set_source_files_properties(${Q2_REF_SOFT_SOURCES} TARGET_DIRECTORY quake2_core 
 # (no libraries: INTERFACE libraries would compile their sources into it again)
 
 add_executable(frank-quake2
-    src/rp2350/main.c
-    src/rp2350/q2_port.c
-    src/rp2350/q2_video.c
-    src/rp2350/q2_shell.c
-    src/rp2350/q2_sound.c
-    src/rp2350/q2_input.c
-    src/rp2350/q2_fs.c
-    src/rp2350/q2_prof.c
-    src/rp2350/q2_cmds.c
-    src/rp2350/q2_assets_flash.c
-    $<TARGET_OBJECTS:quake2_core>
-)
+    src/rp2350/q2_assets_flash.c src/rp2350/q2_cfg.c src/rp2350/q2_cmds.c src/rp2350/q2_fs.c src/rp2350/q2_input.c
+    src/rp2350/q2_main.c src/rp2350/q2_mem.c src/rp2350/q2_port.c src/rp2350/q2_sound.c
+    src/rp2350/q2_ui.c src/rp2350/q2_video.c src/rp2350/font6x8.c src/rp2350/ui_hal_pico.c
+    src/ui/quake2logo.c src/ui/fonts.c src/ui/gfx.c src/ui/ingame.c src/ui/page.c src/ui/palette.c
+    src/ui/settings_ui.c src/ui/theme.c src/ui/ui_core.c src/ui/welcome.c
+    $<TARGET_OBJECTS:quake2_core>)
 # IRQ code must stay in SRAM: stop GCC from turning copy loops into calls
-# to newlib's memcpy/memset.
-set_source_files_properties(src/rp2350/q2_video.c src/rp2350/q2_shell.c src/rp2350/q2_sound.c
+set_source_files_properties(src/rp2350/q2_video.c src/rp2350/q2_sound.c src/rp2350/q2_port.c
     PROPERTIES COMPILE_OPTIONS "-fno-tree-loop-distribute-patterns")
-target_include_directories(frank-quake2 PRIVATE ${Q2_DIR})
-target_compile_definitions(frank-quake2 PRIVATE ESP_PLATFORM=1 PLATFORM_RP2350=1)
+target_include_directories(frank-quake2 PRIVATE ${Q2_DIR} src/rp2350 src/rp2350/compat src src/ui src/ui/fonts)
 target_compile_options(frank-quake2 PRIVATE -fsigned-char)
-target_compile_definitions(frank-quake2 PRIVATE PICO_MALLOC_PANIC=0)
-target_compile_definitions(frank-quake2 PRIVATE ${Q2_DEFINES})
-target_link_libraries(frank-quake2 q2_platform hardware_dma hardware_xip_cache hardware_flash pico_multicore pico_sync)
-pico_set_linker_script(frank-quake2 ${CMAKE_CURRENT_SOURCE_DIR}/memmap_quake2.ld)
-target_link_options(frank-quake2 PRIVATE
-    -Wl,--no-enum-size-warning
-    -Wl,--wrap=panic
+target_compile_definitions(frank-quake2 PRIVATE ${Q2_DEFINES}
+    PICO_MALLOC_PANIC=0
+    PICO_HEAP_SIZE=0
+    PICO_CORE1_STACK_SIZE=0
+    FRANK_CPU_MHZ=${CPU_SPEED}
+    FRANK_VREG=${CPU_VOLTAGE}
+    FRANK_PSRAM_MHZ=66
+    FRANK_FLASH_MHZ=66
+    QUAKE2_CPU_FIXED=${QUAKE2_CPU_FIXED}
+    # malloc is the PSRAM's: the SRAM is the renderer's
+    FRANK_SRAM_SMALL=0
+    FRANK_AUDIO_RING=512
+    FRANK_HDMI_AUDIO_RING=512
+    FRANK_CORE1_STACK=3072      # the world's walk recurses on core 1: 1.8 KB at most (rstats)
+    FRANK_VIDEO_CRT=0
+    FRANK_VIDEO_MAX_W=640
+    FRANK_CONSOLE_LINE=128)
+target_link_libraries(frank-quake2
+    pico_stdlib pico_multicore pico_sync hardware_clocks hardware_dma hardware_pio hardware_irq hardware_vreg
+    hardware_watchdog hardware_xip_cache hardware_flash frank_video frank_audio frank_storage frank_input)
+
+# frank-sdk's linker script with the engine's data outside the renderer in
+# PSRAM (its big tables, .ext_ram.bss, too), and the renderer's world (bsp, edges,
+# spans) and model (alias, polyse) code in SRAM, out of the XIP cache.
+# Q2_COLD (compat/esp_attr.h) keeps functions of those files in flash.
+function(quake2_linker_script target)
+    file(READ ${FRANK_SDK_DIR}/ld/memmap_frank.ld _ld)
+    function(_patch from to)
+        string(FIND "${_ld}" "${from}" _at)
+        if(_at LESS 0)
+            message(FATAL_ERROR "frank-quake2: frank-sdk's ld/memmap_frank.ld no longer has: ${from}")
+        endif()
+        string(REPLACE "${from}" "${to}" _ld "${_ld}")
+        set(_ld "${_ld}" PARENT_SCOPE)
+    endfunction()
+    # the USB host on the PIO takes 7 KB of SRAM: the models' setup makes room
+    set(_alias "*r_alias.c.o")
+    if(FRANK_USB_HOST MATCHES "pio|both")
+        set(_alias "")
+    endif()
+    _patch("*libm.a:) .text*)" "*libm.a: *r_polyse.c.o ${_alias} *r_edge.c.o *r_rast.c.o *r_bsp.c.o) .text*)
+        *(.flashtext*)")
+    # the game's stack: 14 KB of the SDK's 32 (11 used at most), the rest is the renderer's
+    _patch("LENGTH = 512k - 32k" "LENGTH = 512k - 14k")
+    _patch("ORIGIN = 0x20078000, LENGTH = 32k - 256" "ORIGIN = 0x2007C800, LENGTH = 14k - 256")
+    set(_data "")
+    set(_bss "")
+    foreach(_d client game server qcommon other net)
+        string(APPEND _data "        *quake2_core.dir/src/quake2/${_d}/*.o*(.data .data.*)\n")
+        string(APPEND _bss "        *quake2_core.dir/src/quake2/${_d}/*.o*(.bss .bss.* COMMON)\n")
+    endforeach()
+    string(APPEND _bss "        *(SORT_BY_ALIGNMENT(SORT_BY_NAME(.ext_ram.bss*)))\n")
+    _patch("        __psram_data_start__ = .;\n" "        __psram_data_start__ = .;\n${_data}")
+    _patch("        __psram_bss_start__ = .;\n" "        __psram_bss_start__ = .;\n${_bss}")
+    _patch("    PROVIDE(__frank_flash_reserve = LENGTH(FLASH));" "    PROVIDE(__frank_flash_reserve = LENGTH(FLASH));
+    ASSERT(__flash_binary_end <= ORIGIN(FLASH) + ${Q2_ASSETS_OFFSET}, \"the firmware runs into the models and skins (Q2_ASSETS_OFFSET)\")")
+    set(_out ${CMAKE_CURRENT_BINARY_DIR}/${target}_memmap.ld)
+    file(WRITE ${_out} "${_ld}")
+    pico_set_linker_script(${target} ${_out})
+    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${FRANK_SDK_DIR}/ld/memmap_frank.ld)
+endfunction()
+
+frank_firmware(frank-quake2 NAME frank-quake2_hdmi)
+quake2_linker_script(frank-quake2)
+target_link_options(frank-quake2 PRIVATE -Wl,-Map=frank-quake2.map -Wl,--no-enum-size-warning
     -Wl,--wrap=fclose
-    -Wl,--defsym=__q2_assets_offset=${Q2_ASSETS_OFFSET}
-    -Wl,--print-memory-usage
-)
-set_property(TARGET frank-quake2 APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/memmap_quake2.ld)
-pico_enable_stdio_usb(frank-quake2 0)
-pico_enable_stdio_uart(frank-quake2 1)
-pico_add_extra_outputs(frank-quake2)
+    -Wl,--defsym=__frank_flash_reserve=${Q2_ASSETS_END}   # frank-sdk writes the image below it
+    -Wl,--wrap=frank_reboot_clean)   # q2_cfg.c: a restart asked for is no failed start
+
+message(STATUS "frank-quake2: ${FRANK_VERSION} for ${FRANK_BOARD}: console ${FRANK_CONSOLE}, USB host ${FRANK_USB_HOST}")

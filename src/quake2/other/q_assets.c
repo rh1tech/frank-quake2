@@ -38,12 +38,22 @@ static const unsigned char	*asset_base;
 static const assetentry_t	*asset_dir;
 static int					asset_count;
 
+// every entry within size: an image built for more room (older firmware, or
+// mkassets.py with a bigger --size) runs into what follows it and is rebuilt
 static int Q_Assets_Valid (const void *base, int size)
 {
 	const assetheader_t *h = base;
+	const assetentry_t *e;
+	int i;
 
-	return base && size >= (int)sizeof(*h) && !memcmp (h->magic, "Q2AS", 4) && (h->version == 1 || h->version == 2)
-		&& h->count >= 0 && h->diroffset + h->count * (int)sizeof(assetentry_t) <= size;
+	if (!base || size < (int)sizeof(*h) || memcmp (h->magic, "Q2AS", 4) || (h->version != 1 && h->version != 2)
+		|| h->count < 0 || h->diroffset < 0 || h->count > (size - h->diroffset) / (int)sizeof(assetentry_t))
+		return 0;
+	e = (const assetentry_t *)((const unsigned char *)base + h->diroffset);
+	for (i = 0; i < h->count; i++)
+		if (e[i].offset < 0 || e[i].size < 0 || e[i].offset > size - e[i].size)
+			return 0;
+	return 1;
 }
 
 int Q_Assets_Init (const void *base, int size)

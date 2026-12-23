@@ -1,59 +1,62 @@
 /*
  * frank-quake2 — Quake II for RP2350
  *
- * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
- * SPDX-License-Identifier: GPL-3.0-or-later
- *
  * The flash asset image (models and decoded skins used in place, see
  * other/q_assets.c), built on the board from the paks on the SD card: on
  * the first start, when the paks change, or when /quake2/assets.rebuild
  * exists. An image made by tools/mkassets.py is kept as it is.
  *
- * Writing the flash: the QSPI bus is the flash's and the PSRAM's, so during
- * an erase or a program neither can be read. The SDK routines run from RAM
- * with this core's interrupts off; core 1 goes on with the HDMI interrupt,
- * whose code and data are all in SRAM. The ROM ends each operation with an
- * XIP cache flush that drops the lines (PSRAM ones included): the cache is
- * cleaned first so that no PSRAM write is lost. The data is assembled in
- * 4 KB sectors in SRAM (the renderer's ring buffer, unused at boot).
- * The image takes the flash from Q2_ASSETS_OFFSET to its real end (8 MB
- * boards exist: writing past the end wrapped around and erased the
- * firmware, the build stopping at 37 %); Q_Assets_Build keeps the smaller
- * files when they do not all fit.
+ * Writing the flash is frank-sdk's (frank/flash.h): during an erase or a
+ * program neither the flash nor the PSRAM can be read; core 1 goes on with
+ * the picture's interrupt, whose code and data are all in SRAM, and with
+ * nothing else. The data is assembled in 4 KB sectors in SRAM (the
+ * renderer's ring buffer, unused at boot).
+ * The image takes the flash from Q2_ASSETS_OFFSET to Q2_ASSETS_END, or to
+ * the chip's real end if that comes first (8 MB boards exist: writing past
+ * the end wrapped around and erased the firmware, the build stopping at
+ * 37 %); Q_Assets_Build keeps the smaller files when they do not all fit.
+ * Q2_ASSETS_END (0xFBF000) leaves frank-kickstart's last 260 KB alone: the
+ * installed firmware's sector 0 at 0xFBF000, the launcher from 0xFC0000.
+ * It is not 64 KB aligned: the last part is erased in 4 KB sectors.
  *
- * The SDK's XIP restart sets the flash back to its boot timing: ours is put
- * back before any code runs from the flash again (flash_op). The board
- * restarts after a build anyway, the engine starting from a clean state.
+ * The board restarts after a build, the engine starting from a clean state.
+ *
+ * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
+ * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
 #include <stdio.h>
 #include <string.h>
 
-#include "hardware/flash.h"
-#include "hardware/structs/qmi.h"
-#include "hardware/sync.h"
+#include "frank/flash.h"
+#include "frank/platform.h"
+#include "hardware/regs/addressmap.h"
 #include "hardware/xip_cache.h"
-#include "pico/stdlib.h"
-#include "q2_platform.h"
 #include "other/q_assets.h"
+#include "pico/stdlib.h"
+#include "q2_assets_flash.h"
+#include "q2_platform.h"
+#include "q2_ui.h"
 
 #ifndef Q2_ASSETS_OFFSET
 #define Q2_ASSETS_OFFSET 0x1C0000
 #endif
-/* The flash's real size: a smaller chip ignores the high address bits, so
- * past its end the XIP window shows its start again (the firmware's vector
- * table). Read only, no flash command. 16 MB when no mirror is found. */
+#ifndef Q2_ASSETS_END
+#define Q2_ASSETS_END 0xFBF000
+#endif
+_Static_assert(Q2_ASSETS_OFFSET % 65536 == 0, "Q2_ASSETS_OFFSET: 64 KB aligned");
+_Static_assert(Q2_ASSETS_END % 4096 == 0, "Q2_ASSETS_END: 4 KB aligned");
+_Static_assert(Q2_ASSETS_END > Q2_ASSETS_OFFSET, "Q2_ASSETS_END: above Q2_ASSETS_OFFSET");
+/* The chip's own size, asked of it at boot (a smaller one than the board
+ * file's wraps round and shows the firmware again past its end) */
 static uint32_t flash_size(void) {
 #ifdef Q2_FORCE_FLASH_MB	/* testing */
     return Q2_FORCE_FLASH_MB << 20;
 #endif
-    const uint8_t *start = (const uint8_t *)XIP_NOCACHE_NOALLOC_BASE;
-    for (uint32_t size = 2u << 20; size < 16u << 20; size <<= 1)
-        if (!memcmp(start, start + size, 4096)) return size;
-    return 16u << 20;
+    return frank_flash_size();
 }
 
-static uint32_t assets_size; /* flash_size() - Q2_ASSETS_OFFSET */
+static uint32_t assets_size; /* min(flash_size(), Q2_ASSETS_END) - Q2_ASSETS_OFFSET */
 #define ASSETS_SIZE assets_size
 #define BLOCK 65536u
 #define SECTOR 4096u
@@ -68,51 +71,27 @@ typedef struct {
     int percent;
 } writer_t;
 
-/* Before each operation: the UART's pending output out, the XIP cache
- * cleaned (the ROM's flush drops dirty PSRAM lines). */
-static void flash_op_prepare(void) {
-    extern void uart_buffered_flush(void);
-    uart_buffered_flush();
-    xip_cache_clean_all();
+static bool flash_failed;
+static void flash_result(frank_flash_result_t r) {
+    if (r >= 0) return;
+    if (!flash_failed) printf("flash: %s\n", frank_flash_result_text(r));
+    flash_failed = true;
 }
-
-/* The SDK ends each operation by running the boot-time XIP setup again,
- * which sets the flash timing for the boot clock (measured: 0x60007206,
- * divider 6, read delay 2, where ours is 0x60007504): at 504 MHz the read
- * delay is far too short, and the next code fetched from the flash can be
- * garbage (a fault, whose handler is in flash too: a lockup
- * on the first erase, on some boards every time). The operation and the
- * restore of our QMI window 0 setup run from RAM, with the interrupts off,
- * so nothing is fetched from the flash in between. */
-static void __no_inline_not_in_flash_func(flash_op)(uint32_t offs, const uint8_t *data, uint32_t size) {
-    uint32_t timing = qmi_hw->m[0].timing, rcmd = qmi_hw->m[0].rcmd, rfmt = qmi_hw->m[0].rfmt;
-    uint32_t s = save_and_disable_interrupts();
-    if (data)
-        flash_range_program(offs, data, size);
-    else
-        flash_range_erase(offs, size);
-    qmi_hw->m[0].timing = timing;
-    qmi_hw->m[0].rcmd = rcmd;
-    qmi_hw->m[0].rfmt = rfmt;
-    __dsb();
-    __isb();
-    restore_interrupts(s);
+static void flash_op_erase(uint32_t offs, uint32_t size) {
+    frank_watchdog_feed();
+    flash_result(frank_flash_erase(offs, size, FRANK_FLASH_CORE1_IDLE));
 }
-
-static void flash_op_erase(uint32_t offs) {
-    flash_op_prepare();
-    flash_op(offs, NULL, BLOCK);
-}
-
 static void flash_op_program(uint32_t offs, const uint8_t *data, uint32_t size) {
-    flash_op_prepare();
-    flash_op(offs, data, size);
+    flash_result(frank_flash_program(offs, data, size, FRANK_FLASH_CORE1_IDLE));
 }
 
+/* 64 KB blocks, 4 KB sectors for the last part when the end is not 64 KB
+ * aligned: no erase reaches past ASSETS_SIZE */
 static void erase_to(writer_t *w, uint32_t end) {
     while (w->erased < end) {
-        flash_op_erase(Q2_ASSETS_OFFSET + w->erased);
-        w->erased += BLOCK;
+        uint32_t size = w->erased % BLOCK == 0 && w->erased + BLOCK <= ASSETS_SIZE ? BLOCK : SECTOR;
+        flash_op_erase(Q2_ASSETS_OFFSET + w->erased, size);
+        w->erased += size;
     }
 }
 
@@ -129,12 +108,12 @@ static void flush(writer_t *w) {
 static void patch(uint32_t offset, const uint8_t *data, int size) {
     uint8_t *page = q2_scratch4k; /* the sector buffer is free: flushed */
     while (size > 0) {
-        uint32_t base = offset & ~(uint32_t)(FLASH_PAGE_SIZE - 1);
-        int at = (int)(offset - base), n = (int)FLASH_PAGE_SIZE - at;
+        uint32_t base = offset & ~(uint32_t)(FRANK_FLASH_PAGE_SIZE - 1);
+        int at = (int)(offset - base), n = (int)FRANK_FLASH_PAGE_SIZE - at;
         if (n > size) n = size;
-        memcpy(page, (const uint8_t *)(XIP_BASE + Q2_ASSETS_OFFSET + base), FLASH_PAGE_SIZE);
+        memcpy(page, (const uint8_t *)(XIP_BASE + Q2_ASSETS_OFFSET + base), FRANK_FLASH_PAGE_SIZE);
         memcpy(page + at, data, (size_t)n);
-        flash_op_program(Q2_ASSETS_OFFSET + base, page, FLASH_PAGE_SIZE);
+        flash_op_program(Q2_ASSETS_OFFSET + base, page, FRANK_FLASH_PAGE_SIZE);
         offset += (uint32_t)n;
         data += n;
         size -= n;
@@ -172,45 +151,53 @@ static void progress_cb(void *ctx, int done, int total) {
     int percent = total ? done * 100 / total : 100;
     if (percent == w->percent) return;
     w->percent = percent;
-    q2_con_printf("\r  %3d %%  (%lu s)   ", percent, (unsigned long)((time_us_32() - w->t0) / 1000000));
+    q2_ui_build(percent, (unsigned)((time_us_32() - w->t0) / 1000000));
 }
 
-/* Maps the image, building it first when needed. Returns the number of
- * assets (0: none). */
-int q2_assets_init(const char *gamedir, const char *rebuild_flag) {
+static bool forced;
+static unsigned key;
+
+bool q2_assets_check(const char *gamedir, const char *rebuild_flag, int *n) {
+    *n = 0;
     const void *base = (const void *)(XIP_BASE + Q2_ASSETS_OFFSET);
     uint32_t flash = flash_size();
-    q2_con_printf("Flash: %lu MB\n", (unsigned long)(flash >> 20));
-    if (flash <= Q2_ASSETS_OFFSET + (1u << 20)) {
+    printf("Flash: %lu MB\n", (unsigned long)(flash >> 20));
+    uint32_t end = flash < Q2_ASSETS_END ? flash : Q2_ASSETS_END;
+    if (end <= Q2_ASSETS_OFFSET + (1u << 20)) {
         /* 2 MB: no room for the image next to the firmware */
-        q2_con_highlight("Flash too small for the models and skins image\n");
-        return 0;
+        printf("Flash too small for the models and skins image\n");
+        return true;
     }
-    assets_size = flash - Q2_ASSETS_OFFSET;
+    assets_size = end - Q2_ASSETS_OFFSET;
     if (flash < (16u << 20))
-        q2_con_highlight("%lu MB flash: the biggest models load to PSRAM.\n", (unsigned long)(flash >> 20));
+        printf("%lu MB flash: the biggest models load to PSRAM.\n", (unsigned long)(flash >> 20));
     FILE *flag = fopen(rebuild_flag, "rb");
-    bool forced = flag != NULL;
+    forced = flag != NULL;
     if (flag) fclose(flag);
 
-    unsigned key = Q_Assets_SourceKey(gamedir);
-    if (!forced && Q_Assets_Current(base, ASSETS_SIZE, key))
-        return Q_Assets_Init(base, ASSETS_SIZE);
-    if (!key) return 0; /* no paks: the caller says so */
+    key = Q_Assets_SourceKey(gamedir);
+    if (!forced && Q_Assets_Current(base, ASSETS_SIZE, key)) *n = Q_Assets_Init(base, ASSETS_SIZE);
+    else if (key) return false;
+    return true;   /* or no paks: the caller says so */
+}
 
-    q2_con_highlight("Building the models and skins in flash from the paks (once, about 90 seconds)...\n");
+void q2_assets_build(const char *gamedir, const char *rebuild_flag) {
+    q2_ui_build(0, 0);
+    q2_mem_lend(true);   /* the builder works in the C heap */
+    printf("Building the models and skins in flash from the paks (once, about 90 seconds)...\n");
     writer_t w = {.sector = -1, .percent = -1, .t0 = time_us_32()};
-    q2_con_printf("  reading the paks   ");
+    printf("  reading the paks   ");
     assetwriter_t writer = {write_cb, progress_cb, &w};
     int n = Q_Assets_Build(gamedir, ASSETS_SIZE, &writer);
     flush(&w);
-    if (n < 0) {
-        q2_con_error("\nFailed: the game runs without them (big maps may run out of memory).\n");
-        return 0;
+    if (n < 0 || flash_failed) {
+        printf("\nFailed: the game runs without them (big maps may run out of memory).\n");
+        q2_mem_lend(false);
+        return;
     }
     if (forced) remove(rebuild_flag);
-    q2_con_printf("\nDone: %d files in %lu s. Restarting...\n", n,
+    printf("\nDone: %d files in %lu s. Restarting...\n", n,
                   (unsigned long)((time_us_32() - w.t0) / 1000000));
     sleep_ms(1500);
-    platform_reboot(false);
+    q2_quit(NULL);
 }

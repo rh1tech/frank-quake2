@@ -1448,7 +1448,7 @@ void CL_InitLocal (void)
 //	cl_minfps = Cvar_Get ("cl_minfps", "5", 0);
 	cl_maxfps = Cvar_Get ("cl_maxfps", "90", 0);
 
-	cg_drawfps = Cvar_Get ("cg_drawfps", "1", 0);
+	cg_drawfps = Cvar_Get ("cg_drawfps", "0", 0);
 	q2p4_title = Cvar_Get ("q2p4_title", "", 0);
 
 	cl_upspeed = Cvar_Get ("cl_upspeed", "200", 0);

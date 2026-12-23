@@ -1,37 +1,40 @@
-# frank-quake2
+# FRANK QUAKE II
 
-Quake II for the RP2350: FRANK / Murmulator M2 boards (HDMI via HSTX) and
-the Waveshare RP2350-PiZero, "Z0" (HDMI via PIO); sound over HDMI or from an
-I2S DAC, 8 MB PSRAM, USB keyboard and mouse, game data on the SD card.
+Official page: **[frank.rh1.tech](https://frank.rh1.tech/)** — hub for all FRANK boards and firmware.
 
-The engine is the ESP32-S3 port of Quake II
-([recrof/Quake2-ESP32S3](https://github.com/recrof/Quake2-ESP32S3), id's
-source through quake2generic), with the software renderer and the game
-(baseq2) linked in. The platform layer (drivers, clocks, linker layout) comes
-from frank-castle. Work in progress.
+FRANK Quake II is [Quake II](https://en.wikipedia.org/wiki/Quake_II) for the Raspberry Pi Pico 2 (RP2350), for the FRANK boards. The engine is the ESP32-S3 port ([recrof/Quake2-ESP32S3](https://github.com/recrof/Quake2-ESP32S3), id Software's source through quake2generic) with the software renderer and the game (baseq2) linked in; the board's side is [frank-sdk](https://github.com/rh1tech/frank-sdk).
 
-- 320x240 8-bit software rendering, shown doubled on 640x480@60 HDMI
-- both cores render (core 1 between its HDMI interrupts): the world spans,
-  the model triangles and the surface cache are split between them, the
-  edge sorting and the world are pipelined across them
-- sound: 11025 Hz 16-bit stereo, over HDMI (44.1 kHz audio packets, about
-  1.5% slower) or from the board's I2S DAC: one firmware for each
-- single player only (no network)
-- demo1 timedemo: ~33 fps (689 frames in ~20.5 s); 30-45 fps in real-time
-  play
+<p align="center">
+  <img src="screenshots/welcome.png" width="45%" alt="FRANK Quake II's welcome screen" />
+  <img src="screenshots/settings.png" width="45%" alt="The settings" />
+</p>
+
+## Boards
+
+One HDMI image a board. **8 MB of PSRAM is required**, and 16 MB of flash is best (see *Models and skins in flash*).
+
+| Board | Image |
+|-------|-------|
+| FRANK M2 / Murmulator 2.0 | `m2_frank-quake2` |
+| FRANK M1 / Murmulator 1.x | `m1_frank-quake2` |
+| NA, NB, FZ, FN, Z0, OP, AF, OL, PB | `<board>_frank-quake2` |
+
+Only the M2 has been run with this version; the other images build, but nobody has tried them yet.
+
+## Features
+
+- 320x240, 8-bit software rendering on both cores: the world's spans, the model triangles and the surface cache are split between them, the edge sorting and the world pipelined across them
+- demo1 timedemo on the M2: 36 fps at 504 MHz, 40 with the Fast textures, 29 at 378 MHz
+- Sound from the board's DAC, codec, PWM or HAT, or over HDMI
+- Keyboard and mouse, PS/2 and USB; gamepads, with both sticks
+- F12: settings for the picture, the sound, the controls and the clocks, in 640x480, over the paused game too
+- HDMI works on DVI monitors as well: it is plain DVI unless the sound goes over HDMI
+- Single player only
 
 ## Installing
 
-1. Pick the release's firmware for your board and sound output:
-   - M2: `m2p2_frank-quake2_hdmi_A_BB.uf2` (the TV's speakers) or
-     `m2p2_frank-quake2_i2s_A_BB.uf2` (the board's I2S DAC);
-   - Z0 (Waveshare RP2350-PiZero): `z0p2_frank-quake2_hdmi_A_BB.uf2` or
-     `z0p2_frank-quake2_i2s_A_BB.uf2` (an I2S DAC module), see below.
-
-   Hold BOOTSEL, plug the board in, and copy it to the RP2350 drive (or
-   `picotool load -f FILE.uf2`).
-2. Copy the retail game data (patched to 3.20) to the SD card (FAT32 or
-   exFAT):
+1. Hold BOOTSEL, plug the board in, and copy its UF2 to the RP2350 drive (or `picotool load -f FILE.uf2`).
+2. Copy the retail game's data, patched to 3.20, to the SD card (FAT32 or exFAT):
 
    ```
    /quake2/baseq2/pak0.pak
@@ -39,38 +42,35 @@ from frank-castle. Work in progress.
    /quake2/baseq2/pak2.pak
    ```
 
-3. Start the board. The first start builds the models and skins into flash
-   from the paks (about 90 seconds, once) and restarts; then the game starts.
+3. Start the board. The first start builds the models and skins into flash from the paks (about 90 seconds, once) and restarts; then the game starts.
 
-Saves and `config.cfg` are written to `/quake2/baseq2/`. An optional
-`/quake2/args.txt` adds to the command line (e.g. `+map base1`). No game data
-is included in this repository or in the releases.
+No game data is included here or in the releases. Saves and `config.cfg` are written to `/quake2/baseq2/`, the F12 settings to `/frank-quake2.ini`. `/quake2/args.txt` adds to the command line (e.g. `+map base1`).
 
-### Z0 (Waveshare RP2350-PiZero)
+## Controls
 
-- Picture and sound on the mini-HDMI port (PIO on GPIO 32-39: the pixels go
-  through a TMDS table by DMA, the audio and info packets are encoded into
-  each line's blanking), or the sound from an I2S DAC module (PCM5102A):
-  DIN GP10, BCK GP11, LRCK GP12.
-- SD card slot (SPI1: 30/31/40/43), PSRAM on board (CS GPIO47).
-- Keyboard and mouse on the native USB port (USB host, through an OTG
-  adapter or hub). The debug UART (GPIO0/1) is not on its header.
-- PSRAM at 504 / 4 = 126 MHz (the M2 runs it at 168, tuned there): somewhat
-  slower until it is tuned on a Z0.
+The keyboard and the mouse are the game's own (Options, customize controls). The gamepad's buttons are set in F12:
+
+| Gamepad | |
+|---|---|
+| Left stick | move |
+| Right stick | look |
+| D-pad | the arrow keys |
+| R2 | attack |
+| A, B | jump, crouch; in the menus choose, back |
+| R1, L1 | next, previous weapon |
+| L2 | run |
+| X, Y | use the item, choose the next |
+| Select | objectives |
+| Start | the game's menu |
+| Home, or Select and Start | F12 |
 
 ## Models and skins in flash
 
-8 MB of PSRAM is not enough for the maps unless the models and their skins
-are used straight from flash, as on the ESP32-S3: the image (about 14 MB,
-at 0x101C0000) is built on the board from the paks, again when the paks
-change, or when `/quake2/assets.rebuild` exists on the card (deleted after
-the build). It stays across firmware updates.
+8 MB of PSRAM is not enough for the maps unless the models and their skins are used straight from flash. The image (about 14 MB, at 0x101C0000) is built on the board from the paks, again when the paks change, or when `/quake2/assets.rebuild` exists on the card (deleted after the build). It stays across firmware updates.
 
-The board's flash size is detected. With 8 MB of flash the image holds about
-6 MB (the biggest models and skins are left out and load to PSRAM; big maps
-may then run out of memory); 2 MB is not enough for the image. Firmware 1.01
-and older assumed 16 MB: on an 8 MB board the build stopped at 37 % and
-erased the firmware. Flash the new UF2 again (the SD card is not touched).
+The image ends at 0xFBF000 at most (`Q2_ASSETS_END`, 13.99 MB from 0x1C0000): the last 260 KB of a 16 MB chip are frank-kickstart's (the installed firmware's sector 0 at 0xFBF000, the launcher from 0xFC0000), so the game can be installed from the launcher. All the models and skins still fit, Jorg aside (loaded to PSRAM on boss2).
+
+The flash size is detected. With 8 MB the image holds about 6 MB (the biggest models and skins are left out and load to PSRAM; big maps may then run out of memory); 2 MB is not enough for it.
 
 It can also be built on a PC and flashed (the board then keeps it as it is):
 
@@ -79,55 +79,31 @@ tools/mkassets.py assets.bin pak2.pak pak1.pak pak0.pak
 ./flash.sh assets assets.bin       # picotool, at 0x101C0000
 ```
 
-The PC image is for 16 MB of flash; for a smaller chip pass
-`--size $(( (8 << 20) - 0x1C0000 ))` (8 MB) to mkassets.py.
+The PC image is for 16 MB of flash (up to 0xFBF000); for a smaller chip pass `--size $(( (8 << 20) - 0x1C0000 ))` (8 MB) to mkassets.py.
 
 ## Building
 
 ```
-./build.sh            # M2, 504 MHz CPU, 168 MHz PSRAM, 126 MHz flash, I2S sound
-AUDIO=HDMI ./build.sh # sound over HDMI
-./build.sh Z0         # Waveshare RP2350-PiZero
-./flash.sh            # picotool, board in BOOTSEL
-./swd_flash.sh        # or over SWD with a Debugprobe
-./flash.sh frank-quake2-diag   # bring-up firmware (HDMI, PSRAM, SD, I2S, USB)
-./release.sh [A.BB] [--publish]  # release/m2p2_frank-quake2_{hdmi,i2s}_A_BB.uf2 (+ GitHub release)
+git submodule update --init
+./build.sh M2              # build-fw/m2/m2_frank-quake2_hdmi.uf2
+./build.sh M2 usb          # a development build: the USB port is a console
+./flash.sh                 # flashes the development build, through the console
+./release.sh 2.00          # every board's image, into release/
 ```
 
-Options (cmake `-D...`):
+The CPU starts at 378 MHz and goes to the settings' clock, 504 MHz by default; the boards whose HDMI is made by the PIO run at 504 only.
 
-- `BOARD_VARIANT=M2` (the default) or `Z0`.
-- `AUDIO_TYPE=HDMI` or `I2S` (the default): the sound output.
-- `FLASH_SPEED=168 FLASH_RXDELAY=6`: flash at 168 MHz instead of 126, about
-  2.5% faster (the models and skins are read from flash). Above the flash
-  chip's rating; it ran a 15-minute demo loop without a fault on the dev
-  board, but test yours.
-- `PSRAM_SPEED`, `PSRAM_RXDELAY`, `SD_SPEED` (SPI MHz, 42), `PERI_SPEED`
-  (clk_peri MHz, 168), `Q2_FB_COUNT`, `Q2_SAMPLE_RATE`.
+On the development build's console `~C help~` lists the commands and `~BOOT~` goes to BOOTSEL; other lines go to the Quake console.
 
-Faster, blurrier textures (console or `/quake2/args.txt`): `sw_mipcap 2`
-(+9% in demo1) or `sw_mipscale 2` (+5%). `vsync 0` stops waiting for the
-page flip at 60 Hz: a few % faster, but the picture tears.
-
-Debug console: UART0 on GPIO0/1, 115200. Lines typed there go to the Quake
-console; `~BOOT~` reboots into BOOTSEL.
-
-## Development
-
-- `tools/dev.sh`: rebuild, reflash over the UART, capture the boot log
-- `tools/bench.sh`: demo1 timedemo with the perf recorder and the profiler
-- `tools/uart.py`: console lines, scripted steps, log capture
-- `tools/grab.sh`: a frame from an HDMI capture card
-- console: `prof N` (PC sampling, `tools/prof.py` maps it), `perf start` /
-  `perf sum`, `rstats` (edges, surfaces, XIP cache misses per renderer
-  phase, waits between the cores), `r_dspeeds 1` (`tools/dspeeds.py`),
-  `sdtest`, `sysmem`
-- `sw_pscan 0`, `sw_pworld 0`: the single-core edge scan and world paths
-- `tools/install-hooks.sh`: git hooks of this repository
+- `tools/prof.py`: demo1's timedemo, and where the time goes, by function
+- `perf start`, `perf sum`; `rstats` (edges, surfaces, XIP misses in each phase, the waits between the cores); `r_dspeeds 1` (`tools/dspeeds.py`); `sdtest`; `~C load~`
+- `tools/host_render.sh`: the menus drawn on the desktop; `tools/mklogo.py`: the logo
+- `tools/install-hooks.sh`: the git hooks of this repository
 
 ## License
 
-GPL-3.0-or-later. The Quake II engine (`src/quake2`) is GPL-2.0-or-later
-(id Software, see `LICENSE.quake2`). Drivers carry their own headers:
-frank-fodder drivers (GPL-3.0-or-later), pico_hdmi (public domain), FatFs
-(BSD-style), sdcard (BSD-2).
+GPL-3.0-or-later. The Quake II engine (`src/quake2`) is GPL-2.0-or-later (id Software, see `LICENSE.quake2`). Fonts: Inter, SIL Open Font License (`fonts/OFL.txt`). frank-sdk carries its own licences.
+
+Quake II is a trademark of id Software. This project is not affiliated with or endorsed by its owners.
+
+Mikhail Matveev, [rh1.tech](https://rh1.tech)

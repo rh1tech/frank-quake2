@@ -1,200 +1,126 @@
 /*
- * frank-quake2 — Quake II for RP2350
+ * frank-quake2 — the picture, over frank-sdk's frank/video.h, its interrupt on core 1.
+ *
+ * The software renderer draws 320x240 8-bit frames into two SRAM buffers in
+ * turn; a finished one goes up at the next vertical blank with the palette.
+ * With two buffers the next frame's is the one still on the screen until
+ * then: qg_back_busy tells the renderer to wait for the flip (QG_NEED_BACK)
+ * before its first pixel, not here. The menus are 640x480, in the same memory.
  *
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
- *
- * Video: the software renderer draws 320x240 8-bit frames into SRAM
- * framebuffers; HDMI (drivers/hdmi, 640x480@60 on core 1) shows them
- * doubled both ways. There is no scanout loop: the line callback, in the
- * HSTX DMA IRQ, turns the next source row into a BGR555 line through the
- * palette (320 lookups, about a microsecond) once per pair of output lines,
- * so core 1 is free for the renderer's second half (QG_Parallel2).
- *
- * Page flips and palette changes are latched at vsync. Everything the IRQ
- * touches is in SRAM (the HSTX path must never wait on flash or PSRAM).
- *
  */
-
-#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "font6x8.h"
+#include "frank/platform.h"
+#include "frank/video.h"
 #include "hardware/sync.h"
 #include "pico/stdlib.h"
-#if Q2_VIDEO_PIO
-#include "hdmi_pio.h"
-#else
-#include "psx_video.h"
-#endif
 #include "q2_platform.h"
 
-#ifndef Q2_FB_COUNT
-#define Q2_FB_COUNT 2
-#endif
-
-static uint8_t fb[Q2_FB_COUNT][Q2_W * Q2_H] __attribute__((aligned(4)));
-#if !Q2_VIDEO_PIO
-#define NSLOT 4 /* line buffers: the DMA reads a slot up to two lines after the callback */
-static uint16_t pal[2][256] __attribute__((aligned(4)));
-static uint32_t line_buf[NSLOT][Q2_W / 2];
-#endif
-
-static volatile int fb_front;        /* shown */
-static volatile int fb_pending = -1; /* shown from the next vsync */
-static int fb_back = 1;              /* being drawn */
-#if !Q2_VIDEO_PIO
-static volatile int pal_front;
-static volatile int pal_pending = -1;
-#endif
-static bool pal_held;                /* loaded, shown with the next frame */
-
+static uint8_t *volatile front = q2_block.frame[0];
+static uint8_t *volatile pending;      /* from the next blank */
+static int back = 1;
+static volatile bool ui_on;
+static uint8_t rgb_game[256 * 3];
 volatile uint32_t q2_vsync_count;
+volatile int qg_back_busy;
+bool q2_vsync = true;                  /* false: flip at once (tearing, no wait) */
+bool q2_show_fps;
 
-static void __not_in_flash_func(on_vsync)(void) {
-    if (fb_pending >= 0) {
-        fb_front = fb_pending;
-        fb_pending = -1;
+static const uint8_t *__not_in_flash_func(row_cb)(uint32_t row) {
+    if (ui_on) return row < 480 ? Q2_MENU_SCREEN + row * 640 : NULL;
+    return row < Q2_H ? front + row * Q2_W : NULL;
+}
+
+static void __not_in_flash_func(vsync_cb)(void) {
+    uint8_t *n = pending;
+    if (n) {
+        front = n;
+        __dmb();
+        pending = NULL;
     }
-#if !Q2_VIDEO_PIO
-    if (pal_pending >= 0) {
-        pal_front = pal_pending;
-        pal_pending = -1;
-    }
-#endif
     q2_vsync_count++;
 }
 
-#if Q2_VIDEO_PIO
-/* PIO HDMI: the driver takes the 8-bit rows as they are */
-static const uint8_t *__not_in_flash_func(on_row)(uint32_t row) {
-    return fb[fb_front] + row * Q2_W;
-}
-
 void q2_video_init(void) {
-    hdmi_pio_set_row_callback(on_row);
-    psxv_set_vsync_callback(on_vsync);
-}
-#else
-static void __not_in_flash_func(on_line)(uint32_t out_line, psxv_line_t *line) {
-    uint32_t row = out_line >> 1;
-    uint32_t *dst = line_buf[row & (NSLOT - 1)];
-    if (!(out_line & 1)) {
-        const uint32_t *src = (const uint32_t *)(fb[fb_front] + row * Q2_W);
-        const uint16_t *p = pal[pal_front];
-        for (int i = 0; i < Q2_W / 4; i++) {
-            uint32_t s = src[i];
-            dst[2 * i] = p[s & 0xff] | (uint32_t)p[(s >> 8) & 0xff] << 16;
-            dst[2 * i + 1] = p[(s >> 16) & 0xff] | (uint32_t)p[s >> 24] << 16;
-        }
-    }
-    line->pixels = (const uint16_t *)dst;
-    line->mode = PSXV_LINE_DOUBLE;
-}
-
-void q2_video_init(void) {
-    psxv_set_line_callback(on_line);
-    psxv_set_vsync_callback(on_vsync);
-}
-#endif
-
-uint8_t *q2_video_backbuffer(void) {
-    return fb[fb_back];
+    frank_video_init();
+    frank_video_set_row_callback(row_cb);
+    frank_video_set_vsync_callback(vsync_cb);
+    q2_core1_launch();
 }
 
 void q2_video_wait_vsync(void) {
-    uint32_t n = q2_vsync_count;
-    while (q2_vsync_count == n) tight_loop_contents();
+    const uint32_t n = q2_vsync_count;
+    const absolute_time_t until = make_timeout_time_ms(50);
+    while (q2_vsync_count == n && !time_reached(until)) tight_loop_contents();
 }
 
-/* The finished back buffer is shown from the next vsync; returns the buffer
- * to draw the next frame into. With two buffers that is the one still on
- * screen until then: qg_back_busy tells the renderer to wait for the flip
- * (QG_NEED_BACK) before its first pixel write, not here. */
-volatile int qg_back_busy;
+uint8_t *q2_video_backbuffer(void) { return q2_block.frame[back]; }
+const uint8_t *q2_video_front(void) {
+    while (pending) tight_loop_contents();
+    return front;
+}
+const uint8_t *q2_video_rgb(void) { return rgb_game; }
 
-bool q2_vsync = true; /* false: flip at once (tearing, no wait) */
+static uint32_t shown, fps10;
+static void draw_fps(uint8_t *fb) {
+    static uint32_t t0;
+    const uint32_t now = time_us_32();
+    shown++;
+    if (now - t0 >= 1000000) fps10 = (uint32_t)(shown * 10000000ull / (now - t0)), shown = 0, t0 = now;
+    if (!q2_show_fps) return;
+    char text[12];
+    snprintf(text, sizeof text, "%lu.%lu", (unsigned long)(fps10 / 10), (unsigned long)(fps10 % 10));
+    for (int pass = 0; pass < 2; pass++) {
+        int x = 316 - 6 * (int)strlen(text) + !pass;
+        for (const char *s = text; *s; s++, x += 6)
+            for (int r = 0; r < 8; r++)
+                for (int k = 0; k < 6; k++)
+                    if (font6x8[*s - 32][r] & (0x80 >> k)) fb[(r + 4 + !pass) * Q2_W + x + k] = pass ? 15 : 0;
+    }
+}
 
 uint8_t *q2_video_present(void) {
-    if (q2_shell_active) {
-        q2_shell_release(); /* the engine's first frame */
-        if (pal_held) {
-            pal_held = false;
-#if Q2_VIDEO_PIO
-            hdmi_pio_show_palette();
-#else
-            pal_pending = pal_front ^ 1;
-#endif
-        }
-    }
-    if (!q2_vsync) {
-        /* the line callback takes the new buffer from its next line on; the
-         * one it showed is drawn into right away */
-        while (fb_pending >= 0) tight_loop_contents();
-        __dmb();
-        int old = fb_front;
-        fb_front = fb_back;
-        fb_back = old;
-        qg_back_busy = 0;
-        return fb[fb_back];
-    }
-    while (fb_pending >= 0) tight_loop_contents(); /* one flip in flight at most */
-    qg_back_busy = 0;
+    uint8_t *done = q2_block.frame[back];
+    if (qg_back_busy) q2_video_wait_back();    /* a frame nobody drew into */
+    draw_fps(done);
     __dmb();
-#if Q2_FB_COUNT == 2
-    int next = fb_front; /* != fb_back */
-    fb_pending = fb_back;
-    fb_back = next;
-    qg_back_busy = 1;
-#else
-    fb_pending = fb_back;
-    int f = fb_front, p = fb_pending;
-    for (int i = 0; i < Q2_FB_COUNT; i++)
-        if (i != f && i != p && i != fb_back) {
-            fb_back = i;
-            break;
-        }
-#endif
-    return fb[fb_back];
+    if (!q2_vsync) front = done;               /* from its next line on */
+    else pending = done, qg_back_busy = 1;
+    back ^= 1;
+    return q2_block.frame[back];
 }
 
-/* the back buffer is off screen once the pending flip happened */
+/* the back buffer is off the screen once the pending flip happened */
 void q2_video_wait_back(void) {
-    while (fb_pending >= 0) tight_loop_contents();
+    while (pending) tight_loop_contents();
     qg_back_busy = 0;
 }
 
-/* palette: 256 RGB triplets, stride bytes apart. While the boot shell is
- * on screen the engine's palette is only loaded (into the other slot), and
- * shown with its first frame. */
-static void load_palette(const uint8_t *rgb, int stride, bool show) {
+void q2_video_set_palette(const uint8_t *rgb) {
+    memcpy(rgb_game, rgb, sizeof rgb_game);
+    if (!ui_on) frank_video_set_palette(rgb_game, 3);
+}
+
+bool q2_video_set_ui(bool on) {
+    if (on == ui_on) return true;
+    static const uint8_t black[256 * 3];
+    q2_video_wait_back();
+    frank_video_set_palette(black, 3);
+    q2_video_wait_vsync();
+    if (!on) memset(&q2_block, 0, sizeof q2_block.frame);
+    if (!frank_video_set_mode(on ? 640 : Q2_W, on ? 480 : Q2_H)) return false;
+    ui_on = on;
+    q2_video_wait_vsync();
+    if (!on) frank_video_set_palette(rgb_game, 3);
+    return true;
+}
+
 #if Q2_VIDEO_PIO
-    hdmi_pio_load_palette(rgb, stride);
-    if (show)
-        hdmi_pio_show_palette();
-    pal_held = !show;
-#else
-    while (pal_pending >= 0) tight_loop_contents();
-    int n = pal_front ^ 1;
-    for (int i = 0; i < 256; i++, rgb += stride)
-        pal[n][i] = (uint16_t)((rgb[2] >> 3) << 10 | (rgb[1] >> 3) << 5 | rgb[0] >> 3);
-    __dmb();
-    if (show)
-        pal_pending = n;
-    pal_held = !show;
+/* the menus' 640x480 on the PIO output: a line's symbols for every colour */
+void *R_SurfaceMemory(size_t n);
+void *frank_video_hires_memory(size_t n) { return R_SurfaceMemory(n); }
 #endif
-}
-
-void q2_video_set_palette(const uint8_t *rgb, int stride) {
-    load_palette(rgb, stride, !q2_shell_active);
-}
-
-void q2_video_set_palette_now(const uint8_t *rgb, int stride) {
-    load_palette(rgb, stride, true);
-}
-
-/* the screen as shown (no flip pending): the boot shell draws into it */
-uint8_t *q2_video_front(void) {
-    while (fb_pending >= 0) tight_loop_contents();
-    return fb[fb_front];
-}

@@ -1,155 +1,104 @@
 /*
- * frank-quake2 — Quake II for RP2350
+ * frank-quake2 — sound output (SNDDMA_*): the engine mixes 11025 Hz 16-bit
+ * stereo into a ring in PSRAM, ahead of the play position, which the output
+ * moves like the DMA of a PC's sound card. A timer on core 0 takes the
+ * frames about to play, four samples drawn between each two (44.1 kHz), to
+ * frank-sdk's output (frank/audio.h): the board's DAC, codec, HAT or PWM, or
+ * HDMI. No interrupt of the picture's ever waits on the PSRAM.
  *
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
- *
- * Sound output (SNDDMA_*): the engine mixes 16-bit stereo into a ring in
- * PSRAM, ahead of the play position, which the output moves like the DMA of
- * a PC sound card. A ring frame (left, right int16) is L | R << 16.
- *
- * AUDIO_TYPE I2S: the I2S driver's DMA IRQ (core 0) copies the ring out.
- *
- * AUDIO_TYPE HDMI: the HSTX IRQ (core 1) takes a frame for each audio packet,
- * 11025 a second (44.1 kHz, 4 samples interpolated to a packet, see
- * drivers/hdmi/hstx_data_island_queue.c), so HDMI is the clock. That IRQ
- * must never wait on PSRAM (a late line costs a resync of the picture): a
- * timer on core 0 copies the frames about to play into a small SRAM ring.
  */
-
+#include <stdio.h>
 #include <string.h>
 
-#if Q2_AUDIO_HDMI
-#include "hardware/sync.h"
-#if Q2_VIDEO_PIO
-#include "hdmi_pio.h"
-#define hstx_di_queue_set_audio_source hdmi_pio_set_audio_source
-#else
-#include "hstx_data_island_queue.h"
-#endif
-#include "pico/time.h"
-#else
-#include "audio.h"
-#endif
-#include "board_config.h"
 #include "client/client.h"
 #include "client/snd_loc.h"
-#include "pico.h"
+#include "frank/audio.h"
+#include "frank/video.h"
+#include "pico/time.h"
+#include "q2_cfg.h"
+#include "q2_sound.h"
 
-#ifndef Q2_SAMPLE_RATE
-#define Q2_SAMPLE_RATE 11025
-#endif
-#define RING_FRAMES 4096 /* power of 2: 0.37 s at 11 kHz */
-#define DMA_FRAMES  256
+#define RATE 11025
+#define RING_FRAMES 4096     /* power of 2: 0.37 s */
+#define FEED_US 4000
+#define GAIN_SHIFT 1         /* +6 dB: the mix peaks near -12 dBFS */
 
-/* in PSRAM: only core 0 reads or writes it (the mixer, the output's IRQ) */
-static uint32_t ring[RING_FRAMES] __attribute__((aligned(4), section(".psram_bss.sound")));
+static uint32_t ring[RING_FRAMES] __attribute__((aligned(4), section(".psram_bss.sound")));   /* L | R << 16 */
 static volatile uint32_t play_frame;
-static bool output_started;
+static volatile bool is_open, paused;
+static int opened_for = -1;
+static repeating_timer_t timer;
 
-#if Q2_AUDIO_HDMI
-
-#define HDMI_RING  512 /* SRAM, power of 2 */
-#define HDMI_AHEAD 384 /* frames copied ahead of the play position: 35 ms */
-#define HDMI_COPY_US 5000
-#define HDMI_GAIN_SHIFT 1 /* +6 dB: the mix peaks near -12 dBFS, quiet on a TV */
-
-static uint32_t hdmi_ring[HDMI_RING];
-static volatile uint32_t copied_frame; /* the frames before it are in hdmi_ring */
-static repeating_timer_t copy_timer;
-
-/* core 1, HSTX IRQ: the next frame; silence when the copy is behind */
-static uint32_t __not_in_flash_func(hdmi_source)(void) {
-    uint32_t f = play_frame;
-    play_frame = f + 1;
-    return (int32_t)(copied_frame - f) > 0 ? hdmi_ring[f & (HDMI_RING - 1)] : 0;
+static inline int gain(int v) {
+    v = v * (1 << GAIN_SHIFT);
+    return v > 32767 ? 32767 : v < -32768 ? -32768 : v;
 }
 
-static inline int16_t hdmi_gain(int v) {
-    v <<= HDMI_GAIN_SHIFT;
-    return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
-}
-
-/* core 0, timer IRQ: the frames up to HDMI_AHEAD past the play position.
- * Their slots held frames played at least HDMI_RING - HDMI_AHEAD ago. */
-static bool hdmi_copy(repeating_timer_t *t) {
+static bool __not_in_flash_func(feed)(repeating_timer_t *t) {
     (void)t;
-    uint32_t p = play_frame, c = copied_frame;
-    if ((int32_t)(c - p) < 0) c = p; /* stalled (flash writes): start again here */
-    for (uint32_t end = p + HDMI_AHEAD; (int32_t)(end - c) > 0; c++) {
-        uint32_t lr = ring[c & (RING_FRAMES - 1)];
-        uint16_t l = (uint16_t)hdmi_gain((int16_t)lr), r = (uint16_t)hdmi_gain((int16_t)(lr >> 16));
-        hdmi_ring[c & (HDMI_RING - 1)] = l | (uint32_t)r << 16;
+    static int l0, r0;
+    if (!is_open) return true;
+    unsigned room = frank_audio_free() / 4;
+    while (room) {
+        uint32_t buf[64];
+        const unsigned n = room < 16 ? room : 16;
+        uint32_t f = play_frame, *d = buf;
+        for (unsigned i = 0; i < n; i++) {
+            const uint32_t lr = paused ? 0 : ring[f & (RING_FRAMES - 1)];
+            const int l = gain((int16_t)lr), r = gain((int16_t)(lr >> 16));
+            for (int k = 1; k <= 4; k++)
+                *d++ = (uint16_t)(l0 + (l - l0) * k / 4) | (uint32_t)(uint16_t)(r0 + (r - r0) * k / 4) << 16;
+            l0 = l, r0 = r;
+            if (!paused) f++;
+        }
+        play_frame = f;
+        frank_audio_write(buf, n * 4);
+        room -= n;
     }
-    __dmb();
-    copied_frame = c;
     return true;
 }
 
-static void start_output(void) {
-    copied_frame = play_frame;
-    add_repeating_timer_us(-HDMI_COPY_US, hdmi_copy, NULL, &copy_timer);
-    hstx_di_queue_set_audio_source(hdmi_source);
+static int open_output(bool again) {
+    int (*const open)(frank_audio_out_t, uint32_t) = again ? frank_audio_switch : frank_audio_init;
+    static const frank_audio_out_t pick[Q2_AUDIO_COUNT] = {FRANK_AUDIO_AUTO, FRANK_AUDIO_HDMI, FRANK_AUDIO_SPEAKER,
+                                                           FRANK_AUDIO_HEADPHONES, FRANK_AUDIO_HAT};
+    const frank_audio_out_t to = pick[q2_cfg.audio];
+    int out = -1;
+    if (to == FRANK_AUDIO_HDMI) frank_video_set_dvi(false);
+    if (to != FRANK_AUDIO_AUTO && frank_audio_available(to)) out = open(to, RATE * 4);
+    if (out < 0) out = open(FRANK_AUDIO_AUTO, RATE * 4);
+    if (to != FRANK_AUDIO_HDMI) frank_video_set_dvi(true);
+    opened_for = q2_cfg.audio;
+    printf("sound: %s\n", out >= 0 ? frank_audio_name() : "no output");
+    return out;
 }
 
-#define OUTPUT_NAME "HDMI"
-
-#else /* I2S */
-
-static void __not_in_flash_func(i2s_fill)(int idx, uint32_t *buf, uint32_t frames) {
-    (void)idx;
-    uint32_t f = play_frame;
-    for (uint32_t i = 0; i < frames; i++) buf[i] = ring[(f + i) & (RING_FRAMES - 1)];
-    play_frame = f + frames;
+void q2_sound_reopen(void) {
+    if (opened_for < 0 || opened_for == q2_cfg.audio) return;
+    is_open = false;             /* the timer is this core's: it is not in the middle */
+    is_open = open_output(true) >= 0;
 }
-
-static void start_output(void) {
-    static i2s_config_t cfg;
-    cfg.sample_freq = Q2_SAMPLE_RATE;
-    cfg.channel_count = 2;
-    cfg.data_pin = PICO_AUDIO_I2S_DATA_PIN;
-    cfg.clock_pin_base = PICO_AUDIO_I2S_CLOCK_PIN_BASE;
-    cfg.pio = Q2_I2S_PIO; /* pio0 on M2, pio1 on Z0 (pio0 is its video) */
-    cfg.dma_trans_count = DMA_FRAMES;
-    cfg.volume = 0;
-    i2s_init(&cfg);
-    i2s_set_fill_callback(i2s_fill);
-    i2s_start();
-}
-
-#define OUTPUT_NAME "I2S"
-
-#endif
+void q2_sound_pause(bool on) { paused = on; }
 
 qboolean SNDDMA_Init(void) {
-    memset(ring, 0, sizeof(ring));
+    memset(ring, 0, sizeof ring);
     dma.samplebits = 16;
-    dma.speed = Q2_SAMPLE_RATE;
+    dma.speed = RATE;
     dma.channels = 2;
     dma.samples = RING_FRAMES * 2;
     dma.samplepos = 0;
     dma.submission_chunk = 1;
     dma.buffer = (byte *)ring;
-    if (!output_started) {
-        start_output();
-        output_started = true;
+    if (opened_for < 0) {
+        is_open = open_output(false) >= 0;
+        add_repeating_timer_us(-FEED_US, feed, NULL, &timer);
     }
-    Com_Printf("SNDDMA_Init: %d Hz 16-bit stereo, " OUTPUT_NAME "\n", Q2_SAMPLE_RATE);
-    return true;
+    return is_open;
 }
-
-int SNDDMA_GetDMAPos(void) {
-    dma.samplepos = (int)((play_frame & (RING_FRAMES - 1)) * 2);
-    return dma.samplepos;
-}
-
-void SNDDMA_Shutdown(void) {
-    /* the output keeps running (snd_restart calls SNDDMA_Init again) */
-    memset(ring, 0, sizeof(ring));
-}
-
-void SNDDMA_BeginPainting(void) {
-}
-
-void SNDDMA_Submit(void) {
-}
+int SNDDMA_GetDMAPos(void) { return dma.samplepos = (int)((play_frame & (RING_FRAMES - 1)) * 2); }
+/* the output keeps running (snd_restart calls SNDDMA_Init again) */
+void SNDDMA_Shutdown(void) { memset(ring, 0, sizeof ring); }
+void SNDDMA_BeginPainting(void) {}
+void SNDDMA_Submit(void) {}

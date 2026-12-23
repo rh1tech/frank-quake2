@@ -1,59 +1,32 @@
 /*
- * frank-quake2 — Quake II for RP2350
+ * frank-quake2 — the RP2350 side of the port (src/rp2350/q2_*.c).
  *
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-
-/* The RP2350 side of the port (src/rp2350/q2_*.c). */
-
-#ifndef Q2_PLATFORM_H
-#define Q2_PLATFORM_H
-
+#pragma once
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "platform.h"
-
-#define Q2_W 320
-#define Q2_H 240
-
-/* q2_malloc.c */
-void q2_heap_init(void);
-void q2_heap_report(void);
-void *q2_malloc(size_t n);
-void q2_free(void *p);
-void *q2_realloc(void *p, size_t n);
-
+#include "q2_mem.h"
 
 /* q2_video.c */
-void q2_video_init(void);
+void q2_video_init(void);                      /* and core 1 */
 uint8_t *q2_video_backbuffer(void);
-uint8_t *q2_video_present(void);
-void q2_video_set_palette(const uint8_t *rgb, int stride);
-void q2_video_set_palette_now(const uint8_t *rgb, int stride);
+uint8_t *q2_video_present(void);               /* the frame is done; the next one's buffer */
+void q2_video_set_palette(const uint8_t *rgb); /* the game's: 256 RGB triplets */
+const uint8_t *q2_video_rgb(void);
+const uint8_t *q2_video_front(void);           /* what is on the screen */
 void q2_video_wait_vsync(void);
 void q2_video_wait_back(void);
+bool q2_video_set_ui(bool on);                 /* the menus' 640x480, through black */
 extern volatile uint32_t q2_vsync_count;
-uint8_t *q2_video_front(void);
+extern bool q2_vsync, q2_show_fps;
 
-/* q2_shell.c: the welcome and error screens, the boot log */
-void q2_shell_welcome(void);
-void q2_shell_error(const char *title, const char *hint);
-void q2_shell_end(unsigned min_ms);
-void q2_shell_release(void);
-extern bool q2_shell_active;
-void q2_con_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-void q2_con_highlight(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-void q2_con_error(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-
-/* q2_input.c */
-void q2_input_poll(void);
+/* q2_ui.c */
+void q2_quit(const char *error) __attribute__((noreturn));
 
 /* q2_port.c */
-void q2_core1_main(void);
-extern void (*volatile q2_core1_idle)(void);
-void __attribute__((noreturn)) q2_halt(const char *msg);
-
-#endif /* Q2_PLATFORM_H */
+void q2_core1_launch(void);
+float q2_take_fps(void);

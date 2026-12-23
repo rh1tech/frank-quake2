@@ -346,7 +346,11 @@ void R_AliasPreparePoints (void)
 {
 #ifdef PLATFORM_RP2350
 #ifndef FINALVERTS_SRAM
+#ifdef Q2_SRAM_VERTS
+#define FINALVERTS_SRAM Q2_SRAM_VERTS	/* CMakeLists.txt: 384, fewer where a USB host shares the SRAM */
+#else
 #define FINALVERTS_SRAM 384	/* all but the bosses, the tank and the commander */
+#endif
 #endif
 	// in SRAM: every triangle reads three of them, in any order; only the
 	// bosses have more than 512 vertices, they use the PSRAM buffer

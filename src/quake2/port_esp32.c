@@ -130,7 +130,9 @@ rserr_t SWimp_SetMode(int *pwidth, int *pheight, int mode,
     sw_screen = (pixel_t *)Q_Arena_Alloc(width * height);
   if (!sw_screen)
     return rserr_invalid_mode;
+#ifndef PLATFORM_RP2350 // RP2350: the loading page is still on the screen, in this memory
   memset(sw_screen, 0, width * height);
+#endif
 
   sw_width = width;
   sw_height = height;
@@ -183,6 +185,9 @@ void SWimp_SetPalette(const unsigned char *palette) {
 
   QG_SetPalette(rgb);
 }
+
+// RP2350: the loading page goes before the first picture is drawn
+__attribute__((weak)) void QG_BeginFrame(void) {}
 
 void SWimp_BeginFrame(float camera_separation) {}
 

@@ -1,18 +1,49 @@
 #!/bin/bash
 #
-# frank-quake2 — flash with picotool (board in BOOTSEL, or send ~BOOT~ on the UART).
+# frank-quake2 — Quake II for RP2350
 #
-#   ./flash.sh                     the game (build/frank-quake2.uf2)
-#   ./flash.sh frank-quake2-diag   the bring-up firmware
-#   ./flash.sh assets FILE.bin     the model/skin image from tools/mkassets.py
+# Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
+# https://github.com/rh1tech/frank-quake2
 #
-set -e
-ASSETS_ADDR=${ASSETS_ADDR:-0x101C0000}   # XIP base + Q2_ASSETS_OFFSET
+# Licensed under the GNU General Public License v3.0 or later.
+# See LICENSE for the full license text.
+#
+# Flash a firmware with picotool, with nobody at the board (frank-ecat's
+# flash.sh): a running frank-quake2 with a USB console (the development build)
+# is sent "~BOOT~" on its USB CDC console and reboots into BOOTSEL; then the
+# image is loaded, verified and started.
+#
+# Usage: ./flash.sh [build dir]   (default build-fw/m2-usb)
+#        ./flash.sh assets FILE.bin   the model/skin image of tools/mkassets.py
+# Environment: CONSOLE=/dev/cu.usbmodemXXXX (default: the board's CDC ports)
 
-if [ "$1" = "assets" ]; then
-    [ -f "$2" ] || { echo "usage: $0 assets FILE.bin"; exit 1; }
-    picotool load -f "$2" -t bin -o "$ASSETS_ADDR" && picotool reboot
-    exit 0
+set -u
+cd "$(dirname "$0")"
+TARGET=frank-quake2
+ASSETS=
+if [ "${1:-}" = assets ]; then
+    ASSETS=${2:-}
+    [ -f "$ASSETS" ] || { echo "usage: $0 assets FILE.bin" >&2; exit 1; }
 fi
-TARGET=${1:-frank-quake2}
-picotool load -f "build/${TARGET}.uf2" && picotool reboot
+DIR=${1:-${BUILD_DIR:-build-fw/m2-usb}}
+UF2=${ASSETS:-$(ls "$DIR"/*_"$TARGET"_*.uf2 2>/dev/null | head -1)}
+[ -f "$UF2" ] || { echo "no $DIR/<board>_${TARGET}_<output>.uf2: run ./build.sh M2 usb" >&2; exit 1; }
+
+# "info" fails on a half-written image too, so the device answering is what counts
+in_bootsel() { ! timeout 5 picotool info 2>&1 | grep -q "No accessible RP"; }
+
+if ! in_bootsel; then
+    ports=${CONSOLE:-$(python3 -c "import serial.tools.list_ports as l; print(' '.join(p.device for p in l.comports() if p.vid == 0x2E8A and p.pid != 0x000C))")}
+    for port in $ports; do
+        [ -e "$port" ] || continue
+        timeout 3 python3 -c "import serial,time,sys; s=serial.Serial(sys.argv[1],115200,timeout=0.2); s.write(b'~BOOT~'); s.flush(); time.sleep(1.0)" "$port" 2>/dev/null
+    done
+    echo "waiting for BOOTSEL..."
+    for _ in $(seq 1 60); do in_bootsel && break; sleep 2; done
+fi
+in_bootsel || { echo "the board is not in BOOTSEL" >&2; exit 1; }
+if [ -n "$ASSETS" ]; then   # at the XIP base + Q2_ASSETS_OFFSET
+    picotool load "$ASSETS" -t bin -o "${ASSETS_ADDR:-0x101C0000}" && picotool reboot
+    exit
+fi
+timeout 900 picotool load -u -v -x "$UF2" 2>&1 | tr '\r' '\n' | grep -v "^Loading\|^Verifying\|^$" | tail -3

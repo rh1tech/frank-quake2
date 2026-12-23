@@ -4,29 +4,19 @@
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Console commands of the port: "prof SECONDS" (PC sampling, q2_prof.c),
- * "sysmem" (the C heaps), "sdtest" (SD card read speed), "vsync 0/1",
+ * Console commands of the port: "sysmem" (the C heaps), "sdtest" (SD card read speed), "vsync 0/1",
  * "rstats" (renderer statistics).
  */
 
 #include "qcommon/qcommon.h"
+#include "frank/platform.h"
+#include "q2_cfg.h"
+#include "q2_engine.h"
 #include "q2_platform.h"
 
-void q2_prof_start(int seconds);
 void q2_sd_bench(void);
 
-static void Prof_f(void) {
-    q2_prof_start(Cmd_Argc() > 1 ? atoi(Cmd_Argv(1)) : 4);
-}
-
-unsigned q2_core1_stack_used(void);
-
 static void Rstats_f(void) {
-    {
-        extern volatile uint32_t psxv_resyncs, psxv_irq_max_us;
-        Com_Printf("rstats: HDMI resyncs %u, IRQ max %u us\n", (unsigned)psxv_resyncs, (unsigned)psxv_irq_max_us);
-        psxv_irq_max_us = 0;
-    }
     {
         extern uint32_t q2_waitback_site[8], q2_waitback_us[8];
         for (int i = 0; i < 8 && q2_waitback_site[i]; i++)
@@ -41,7 +31,7 @@ static void Rstats_f(void) {
         memset(q2_waitasync_site, 0, sizeof(q2_waitasync_site));
         memset(q2_waitasync_us, 0, sizeof(q2_waitasync_us));
     }
-    Com_Printf("rstats: core 1 stack: %u bytes used at most\n", q2_core1_stack_used());
+    Com_Printf("rstats: core 1 stack: %u bytes used at most\n", frank_core1_stack_used());
     extern int r_max_edges, r_max_surfs;
     extern int r_surf_builds, r_surf_allocs, r_surf_texels, r_stat_frames;
     int n = r_stat_frames ? r_stat_frames : 1;
@@ -87,13 +77,23 @@ static void Vsync_f(void) {
 }
 
 static void Sysmem_f(void) {
-    q2_heap_report();
+    frank_heap_report();
 }
 
 void q2_add_commands(void) {
-    Cmd_AddCommand("prof", Prof_f);
     Cmd_AddCommand("sysmem", Sysmem_f);
     Cmd_AddCommand("rstats", Rstats_f);
     Cmd_AddCommand("vsync", Vsync_f);
     Cmd_AddCommand("sdtest", q2_sd_bench);
 }
+
+/* ---- the menus' side of the engine's variables ---- */
+
+void q2_engine_apply(void) {
+    Cvar_SetValue("sw_mipcap", (float)q2_cfg.textures);
+}
+int q2_cvar_get(const char *name, float scale) {
+    const float v = Cvar_VariableValue((char *)name) * scale;
+    return (int)(v < 0 ? v - 0.5f : v + 0.5f);
+}
+void q2_cvar_set(const char *name, float v) { Cvar_SetValue((char *)name, v); }

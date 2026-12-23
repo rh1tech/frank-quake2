@@ -12,20 +12,16 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "frank/platform.h"
+#include "frank/video.h"
 #include "hardware/sync.h"
 #include "hardware/xip_cache.h"
-#include "pico/multicore.h"
 #include "pico/stdlib.h"
-#if Q2_VIDEO_PIO
-#include "hdmi_pio.h"
-#else
-#include "psx_video.h"
-#endif
 #include "q2_platform.h"
+#include "q2_ui.h"
 #include "qcommon/q_perf.h"
 #include "quakegeneric.h"
 #include "ref_soft/r_local.h"
-#include "usbhid.h"
 
 int QG_Milliseconds(void) {
     return (int)(time_us_64() / 1000);
@@ -55,38 +51,35 @@ static volatile bool core1_ready;
 int64_t parallelWaitUs; /* time the game core waited for core 1 */
 volatile uint32_t core1_busy_us; /* time core 1 spent in jobs */
 
-/* run by core 1 between jobs, at each wake up (every HDMI line's IRQ): the
- * boot shell's starfield. In SRAM, it goes on during flash writes. */
-void (*volatile q2_core1_idle)(void);
-
-void __not_in_flash_func(q2_core1_main)(void) {
-    platform_cyccnt_enable();
-    psxv_start();
-    core1_ready = true;
-    uint32_t seen = 0;
-    while (1) {
-        while (job_seq == seen) {
-            __wfe();
-            void (*idle)(void) = q2_core1_idle;
-            if (idle) idle();
-        }
-        seen = job_seq;
-        __dmb();
-        uint32_t t0 = time_us_32();
-        job_fn(job_arg, 1);
-        if (job_async && defer_fn) {
-            void (*fn)(void *, int) = defer_fn;
-            defer_fn = NULL;
-            fn(defer_arg, 1);
-        }
-        uint32_t dt = time_us_32() - t0;
-        if (!job_async) core1_part_us = dt; /* for the balance of QG_Parallel2 */
-        core1_busy_us += dt;
-        __dmb();
-        job_done_seq = seen;
-        __sev();
+/* Between two of the picture's interrupts: the next job, if there is one.
+ * frank_video_run() calls it over and over. */
+static void __not_in_flash_func(core1_idle)(void) {
+    static uint32_t seen;
+    if (job_seq == seen) {
+        __wfe();                         /* a job's __sev, or any interrupt */
+        return;
     }
+    seen = job_seq;
+    __dmb();
+    uint32_t t0 = time_us_32();
+    job_fn(job_arg, 1);
+    if (job_async && defer_fn) {
+        void (*fn)(void *, int) = defer_fn;
+        defer_fn = NULL;
+        fn(defer_arg, 1);
+    }
+    uint32_t dt = time_us_32() - t0;
+    if (!job_async) core1_part_us = dt;  /* for the balance of QG_Parallel2 */
+    core1_busy_us += dt;
+    __dmb();
+    job_done_seq = seen;
+    __sev();
 }
+static void core1_main(void) {
+    core1_ready = true;
+    frank_video_run(core1_idle);
+}
+void q2_core1_launch(void) { frank_launch_core1(core1_main); }
 
 /* QG_NEED_BACK: the pending page flip happens at the next vsync */
 /* "rstats": where the waits for the page flip come from */
@@ -265,7 +258,7 @@ void *QG_ScreenBuffer(int size) {
 }
 
 void QG_SetPalette(unsigned char palette[768]) {
-    q2_video_set_palette(palette, 3);
+    q2_video_set_palette(palette);
 }
 
 static uint32_t frames, fps_t0;
@@ -287,30 +280,8 @@ float q2_take_fps(void) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Quit and errors                                                     */
+/* Quit and errors: over a restart (q2_main.c)                         */
 /* ------------------------------------------------------------------ */
 
-void QG_Quit(void) {
-    printf("quit\n");
-    platform_reboot(false);
-}
-
-void __attribute__((noreturn)) q2_halt(const char *msg) {
-    if (msg && *msg) q2_con_error("%s\n", msg);
-    /* drain the keys held while the error came, then wait for a new one */
-    sleep_ms(300);
-    uint8_t code;
-    int down;
-    while (1) {
-        platform_usb_poll();
-        while (usbhid_get_key_action(&code, &down))
-            if (down) platform_reboot(false);
-        int ch = getchar_timeout_us(1000);
-        if (ch >= 0) platform_uart_cmd(ch);
-    }
-}
-
-void QG_FatalError(const char *message) {
-    q2_shell_error("ERROR", "Press any key to restart");
-    q2_halt(message);
-}
+void QG_Quit(void) { q2_quit(NULL); }
+void QG_FatalError(const char *message) { q2_quit(message); }

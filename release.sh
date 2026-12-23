@@ -8,46 +8,25 @@
 # Licensed under the GNU General Public License v3.0 or later.
 # See LICENSE for the full license text.
 #
-# release.sh - Build release firmware for frank-quake2 (M2)
+# The release images, one a board.
 #
-# Usage: ./release.sh [VERSION] [--publish]
-#   VERSION    version string (e.g. "1.00"), prompted interactively if omitted
-#   --publish  also tag vVERSION, push the tag and create a GitHub release
-#              with the UF2 (gh CLI); without it the files stay in release/
-#
-# Output: release/m2p2_frank-quake2_hdmi_A_BB.uf2 (M2, sound over HDMI),
-#         release/m2p2_frank-quake2_i2s_A_BB.uf2 (M2, sound from the I2S DAC),
-#         release/z0p2_frank-quake2_{hdmi,i2s}_A_BB.uf2 (Z0: Waveshare RP2350-PiZero)
-# Clocks: 504 MHz CPU / 168 MHz PSRAM (Z0: 133) / 126 MHz flash (as tuned on the M2;
-# the flash at 168 MHz stays a build option, see README).
-# USB is the keyboard/mouse host; the debug console is UART0.
-# No game data is included: the player copies the paks to the SD card, the
-# first start builds the model/skin image in flash from them.
-#
+# Usage: ./release.sh [A.BB] [--publish]   (asks when the version is not given)
+# Output: release/<board>_frank-quake2_A_BB.uf2
+# No game data is included: the player copies it to the card.
 
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+# Colors
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 CYAN='\033[0;36m'
-NC='\033[0m'
+NC='\033[0m' # No Color
 
-RELEASE_CPU_SPEED="${RELEASE_CPU_SPEED:-504}"
-RELEASE_PSRAM_SPEED="${RELEASE_PSRAM_SPEED:-168}"
-RELEASE_FLASH_SPEED="${RELEASE_FLASH_SPEED:-126}"
-
-# Build matrix: "board_variant:audio:prefix"
-BUILD_MATRIX=(
-    "M2:HDMI:m2p2_"
-    "M2:I2S:m2p2_"
-    "Z0:HDMI:z0p2_"
-    "Z0:I2S:z0p2_"
-)
-
+# --publish: also tag vVERSION, push the tag and make a GitHub release (gh)
 PUBLISH=0
 ARGS=()
 for a in "$@"; do
@@ -56,18 +35,20 @@ for a in "$@"; do
         *) ARGS+=("$a") ;;
     esac
 done
+set -- ${ARGS[@]+"${ARGS[@]}"}
 
-if [ -z "$PICO_SDK_PATH" ] || [ ! -f "$PICO_SDK_PATH/pico_sdk_init.cmake" ]; then
-    export PICO_SDK_PATH="$HOME/pico/pico-sdk"
-fi
-
+# Version file
 VERSION_FILE="version.txt"
+
+# Read last version or initialize
 if [[ -f "$VERSION_FILE" ]]; then
     read -r LAST_MAJOR LAST_MINOR < "$VERSION_FILE"
 else
     LAST_MAJOR=1
     LAST_MINOR=0
 fi
+
+# Calculate next version (for default suggestion)
 NEXT_MINOR=$((LAST_MINOR + 1))
 NEXT_MAJOR=$LAST_MAJOR
 if [[ $NEXT_MINOR -ge 100 ]]; then
@@ -75,118 +56,138 @@ if [[ $NEXT_MINOR -ge 100 ]]; then
     NEXT_MINOR=0
 fi
 
+# Version input: from command line arg or interactive prompt
 echo ""
 echo -e "${CYAN}┌─────────────────────────────────────────────────────────────────┐${NC}"
-echo -e "${CYAN}│                  frank-quake2 Release Builder                   │${NC}"
+echo -e "${CYAN}│                   frank-quake2 Release Builder                  │${NC}"
 echo -e "${CYAN}└─────────────────────────────────────────────────────────────────┘${NC}"
 echo ""
 echo -e "Last version: ${YELLOW}${LAST_MAJOR}.$(printf '%02d' $LAST_MINOR)${NC}"
-echo -e "Variants: ${CYAN}${#BUILD_MATRIX[@]}${NC} (M2)"
-echo -e "Clocks:   ${CYAN}${RELEASE_CPU_SPEED}/${RELEASE_PSRAM_SPEED}/${RELEASE_FLASH_SPEED} MHz${NC}"
 echo ""
 
 DEFAULT_VERSION="${NEXT_MAJOR}.$(printf '%02d' $NEXT_MINOR)"
-if [[ ${#ARGS[@]} -gt 0 ]]; then
-    INPUT_VERSION="${ARGS[0]}"
-    echo -e "Version (from command line): ${CYAN}${INPUT_VERSION}${NC}"
+if [[ -n "$1" ]]; then
+    INPUT_VERSION="$1"
+    echo -e "Version from command line: ${GREEN}${INPUT_VERSION}${NC}"
 else
     read -p "Enter version [default: $DEFAULT_VERSION]: " INPUT_VERSION
     INPUT_VERSION=${INPUT_VERSION:-$DEFAULT_VERSION}
 fi
 
+# Parse version (handle both "1.00" and "1 00" formats)
 if [[ "$INPUT_VERSION" == *"."* ]]; then
     MAJOR="${INPUT_VERSION%%.*}"
     MINOR="${INPUT_VERSION##*.}"
 else
     read -r MAJOR MINOR <<< "$INPUT_VERSION"
 fi
+
+# Remove leading zeros for arithmetic, then re-pad
 MINOR=$((10#$MINOR))
 MAJOR=$((10#$MAJOR))
-if [[ $MAJOR -lt 0 || $MINOR -lt 0 || $MINOR -ge 100 ]]; then
-    echo -e "${RED}Error: bad version ${INPUT_VERSION}${NC}"
+
+# Validate
+if [[ $MAJOR -lt 1 ]]; then
+    echo -e "${RED}Error: Major version must be >= 1${NC}"
+    exit 1
+fi
+if [[ $MINOR -lt 0 || $MINOR -ge 100 ]]; then
+    echo -e "${RED}Error: Minor version must be 0-99${NC}"
     exit 1
 fi
 
+# Format version string
 VERSION="${MAJOR}_$(printf '%02d' $MINOR)"
-VERSION_DOT="${MAJOR}.$(printf '%02d' $MINOR)"
 echo ""
-echo -e "${GREEN}Building release version: ${VERSION_DOT}${NC}"
+echo -e "${GREEN}Building release version: ${MAJOR}.$(printf '%02d' $MINOR)${NC}"
+
+# Save new version
 echo "$MAJOR $MINOR" > "$VERSION_FILE"
 
+# Create release directory
 RELEASE_DIR="$SCRIPT_DIR/release"
 mkdir -p "$RELEASE_DIR"
-BUILD_DIR="$SCRIPT_DIR/build-release"
 
+# One image a board, HDMI: it starts at the safe clocks and runs at the
+# settings'. No DVI images: the HDMI image is DVI while the sound is not on
+# HDMI. The UKTailwind (TW) is left out: frank-sdk marks it unstable.
+CONFIGS=()
+for b in ${BOARDS:-M1 M2 NA NB FZ FN Z0 OP AF OL PB}; do CONFIGS+=("$b hdmi"); done
+
+BUILD=build-fw/release
+BUILD_COUNT=0
 SUCCEEDED=()
-FAILED=()
-for ENTRY in "${BUILD_MATRIX[@]}"; do
-    IFS=':' read -r BOARD AUDIO PREFIX <<< "$ENTRY"
-    AUDIO_LC=$(echo "$AUDIO" | tr '[:upper:]' '[:lower:]')
-    LABEL="${PREFIX}${AUDIO_LC}"
-    OUTPUT_NAME="${PREFIX}frank-quake2_${AUDIO_LC}_${VERSION}.uf2"
+FAILED=0
+TOTAL_BUILDS=${#CONFIGS[@]}
+
+echo ""
+echo -e "${YELLOW}Building $TOTAL_BUILDS firmware variants...${NC}"
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+for config in "${CONFIGS[@]}"; do
+    read -r BOARD OUT BACKEND <<< "$config"
+    BUILD_COUNT=$((BUILD_COUNT + 1))
+    EXTRA=()
+    [[ -n "$BACKEND" ]] && EXTRA=(-DFRANK_VGA_BACKEND="$BACKEND")
 
     echo ""
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo -e "${CYAN}Building: $OUTPUT_NAME${NC}"
+    echo -e "${CYAN}[$BUILD_COUNT/$TOTAL_BUILDS] $BOARD $OUT $BACKEND${NC}"
 
-    rm -rf "$BUILD_DIR"
-    mkdir "$BUILD_DIR"
-    if (cd "$BUILD_DIR" && cmake .. \
-            -DPICO_PLATFORM=rp2350 \
-            -DPICO_SDK_PATH="$PICO_SDK_PATH" \
-            -DBOARD_VARIANT="$BOARD" \
-            -DCPU_SPEED="$RELEASE_CPU_SPEED" \
-            $( [ "$BOARD" = "M2" ] && echo "-DPSRAM_SPEED=$RELEASE_PSRAM_SPEED" ) \
-            -DFLASH_SPEED="$RELEASE_FLASH_SPEED" \
-            -DAUDIO_TYPE="$AUDIO" > cmake.log 2>&1) &&
-       (cd "$BUILD_DIR" && make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)" frank-quake2 > make.log 2>&1) &&
-       [[ -f "$BUILD_DIR/frank-quake2.uf2" ]]; then
-        cp "$BUILD_DIR/frank-quake2.uf2" "$RELEASE_DIR/$OUTPUT_NAME"
-        echo -e "  ${GREEN}✓ $LABEL${NC} → release/$OUTPUT_NAME"
+    rm -rf "$BUILD"
+    if cmake -S . -B "$BUILD" -G Ninja -DFRANK_BOARD="$BOARD" -DFRANK_VIDEO_OUT="$OUT" \
+            "${EXTRA[@]}" -DCMAKE_BUILD_TYPE=Release > /dev/null 2>&1 && cmake --build "$BUILD" -j8 > /dev/null 2>&1; then
+        UF2=$(ls "$BUILD"/*_frank-quake2_*.uf2 | head -1)
+        NAME=$(basename "$UF2" .uf2)
+        O=${NAME##*_frank-quake2_}
+        SUFFIX=""
+        [[ "$O" != hdmi ]] && SUFFIX="-$O"
+        OUTPUT_NAME="${NAME%%_frank-quake2_*}_frank-quake2${SUFFIX}_${VERSION}.uf2"
+        cp "$UF2" "$RELEASE_DIR/$OUTPUT_NAME"
         SUCCEEDED+=("$OUTPUT_NAME")
+        echo -e "  ${GREEN}✓ Success${NC} → release/$OUTPUT_NAME"
     else
-        echo -e "  ${RED}✗ $LABEL: build failed (see $BUILD_DIR/*.log)${NC}"
-        FAILED+=("$LABEL")
+        echo -e "  ${RED}✗ Build failed${NC}"
+        FAILED=$((FAILED + 1))
     fi
 done
-[[ ${#FAILED[@]} -eq 0 ]] && rm -rf "$BUILD_DIR"
+
+# Clean up
+rm -rf "$BUILD"
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-for FNAME in "${SUCCEEDED[@]}"; do
-    ls -la "$RELEASE_DIR/$FNAME" | awk '{printf "  %-55s (%s bytes)\n", $9, $5}'
-done
-echo -e "Version: ${CYAN}${VERSION_DOT}${NC}"
-if [[ ${#FAILED[@]} -gt 0 ]]; then
-    echo -e "${RED}${#FAILED[@]} variant(s) failed${NC}"
-    exit 1
-fi
+if [[ $FAILED -gt 0 ]]; then echo -e "${RED}$FAILED variant(s) failed${NC}"; exit 1; fi
+echo -e "${GREEN}Release build complete!${NC}"
+echo ""
+echo "Release files in: $RELEASE_DIR/"
+echo ""
+ls -la "$RELEASE_DIR"/*_frank-quake2*_${VERSION}.uf2 2>/dev/null | awk '{print "  " $9 " (" $5 " bytes)"}'
+echo ""
+echo -e "Version: ${CYAN}${MAJOR}.$(printf '%02d' $MINOR)${NC}"
 
 if [[ $PUBLISH -eq 1 ]]; then
-    TAG="v${VERSION_DOT}"
+    VDOT="${MAJOR}.$(printf '%02d' $MINOR)"
+    TAG="v${VDOT}"
     NOTES="$RELEASE_DIR/notes_${VERSION}.md"
     cat > "$NOTES" <<NOTES_EOF
-Quake II for the FRANK / Murmulator M2 and the Waveshare RP2350-PiZero (Z0) (RP2350, 8 MB PSRAM, HDMI, USB keyboard and mouse).
+Quake II for the FRANK boards and their relatives (RP2350, 8 MB PSRAM, HDMI, USB or PS/2 keyboard and mouse, gamepads).
 
 **Install**
 
-1. Pick the firmware for your board and sound output. M2: \`${SUCCEEDED[0]}\` plays the
-   sound over HDMI (the TV's speakers), \`${SUCCEEDED[1]}\` from the board's I2S DAC.
-   Z0 (Waveshare RP2350-PiZero): \`${SUCCEEDED[2]}\` over HDMI, \`${SUCCEEDED[3]}\` from an
-   I2S DAC module (PCM5102A: DIN GP10, BCK GP11, LRCK GP12). Hold BOOTSEL, plug the board
-   in, and copy it to the RP2350 drive (or \`picotool load -f FILE.uf2\`).
+1. Pick the firmware of your board (the first letters of its name; the README lists them).
+   Hold BOOTSEL, plug the board in, and copy it to the RP2350 drive (or
+   \`picotool load -f FILE.uf2\`).
 2. Copy the retail Quake II data, patched to 3.20, to the SD card (FAT32 or exFAT):
    \`/quake2/baseq2/pak0.pak\`, \`pak1.pak\`, \`pak2.pak\`.
 3. Start the board. The first start builds the models and skins into flash from the
-   paks (about 90 seconds, once) and restarts. Then the game starts.
+   paks (about 90 seconds, once) and restarts. Then the game starts. F12: the settings.
 
 No game data is included. Saves and config.cfg go to \`/quake2/baseq2/\` on the card.
-See the README for the options (flash at 168 MHz, \`vsync 0\`, faster textures).
 NOTES_EOF
     git add "$VERSION_FILE"
-    git commit -m "Release ${VERSION_DOT}" -- "$VERSION_FILE" || true
-    git tag -a "$TAG" -m "frank-quake2 ${VERSION_DOT}"
+    git commit -m "Release ${VDOT}" -- "$VERSION_FILE" || true
+    git tag -a "$TAG" -m "frank-quake2 ${VDOT}"
     git push origin HEAD "$TAG"
-    gh release create "$TAG" "${SUCCEEDED[@]/#/$RELEASE_DIR/}" --title "frank-quake2 ${VERSION_DOT}" --notes-file "$NOTES"
+    gh release create "$TAG" "${SUCCEEDED[@]/#/$RELEASE_DIR/}" --title "frank-quake2 ${VDOT}" --notes-file "$NOTES"
     echo -e "${GREEN}Published ${TAG}${NC}"
 fi

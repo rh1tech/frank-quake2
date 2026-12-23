@@ -3,36 +3,47 @@
 # frank-quake2 — Quake II for RP2350
 #
 # Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# https://github.com/rh1tech/frank-quake2
 #
-# Usage: ./build.sh [M2|Z0] [CPU_MHz] [PSRAM_MHz] [FLASH_MHz]
-# Defaults: M2, 504 MHz CPU, 168 MHz PSRAM (Z0: 133), 126 MHz flash (read
-# delays tuned per board with the diag firmware; see CMakeLists.txt).
-# USB is always the keyboard/mouse host; the debug console is UART0 on GPIO0/1.
-# AUDIO=HDMI ./build.sh: sound over HDMI instead of the I2S DAC (default I2S).
+# Licensed under the GNU General Public License v3.0 or later.
+# See LICENSE for the full license text.
+#
+# Usage: ./build.sh [BOARD] [usb] [-clean] [cmake options...]
+#   BOARD    M1 M2 NA NB FZ FN Z0 OP AF OL PB (default M2)
+#   usb      a development build: the USB CDC console on the native port
+#            ("~BOOT~", "~C help~"), the keyboard on PS/2 or PIO-USB.
+#            Without it the native port is the keyboard's and the gamepads'.
+#   -clean   start the build directory over
+# Output: build-fw/<board>[-usb]/<board>_frank-quake2_<output>.uf2
+# FRANK_SDK may point at another frank-sdk checkout (default: ./frank-sdk).
+# The clocks are settings (F12). Other outputs: -DFRANK_VIDEO_OUT=vga|composite|cvbs
 
-set -e
-
-BOARD=${1:-M2}
-CPU=${2:-504}
-if [ "$BOARD" = "Z0" ]; then PSRAM=${3:-133}; else PSRAM=${3:-168}; fi
-FLASH=${4:-126}
-AUDIO=${AUDIO:-I2S}
-
-if [ -z "$PICO_SDK_PATH" ] || [ ! -f "$PICO_SDK_PATH/pico_sdk_init.cmake" ]; then
-    export PICO_SDK_PATH="$HOME/pico/pico-sdk"
+set -euo pipefail
+cd "$(dirname "$0")"
+BOARD=M2; USB=0; CLEAN=0; OPTS=()
+for a in "$@"; do
+    case $a in
+        usb) USB=1 ;;
+        -clean) CLEAN=1 ;;
+        -D*) OPTS+=("$a") ;;
+        -h|--help) sed -n 11,21p "$0"; exit 0 ;;
+        *) BOARD=$(echo "$a" | tr a-z A-Z) ;;
+    esac
+done
+B=build-fw/$(echo "$BOARD" | tr A-Z a-z)
+[ $USB = 1 ] && B=$B-usb && OPTS+=(-DFRANK_CONSOLE=usb)
+[ $CLEAN = 1 ] && rm -rf "$B"
+mkdir -p build-fw
+# The shell may export a stale PICO_SDK_PATH; use it only if it exists.
+[ -d "${PICO_SDK_PATH:-}" ] || PICO_SDK_PATH="$HOME/pico/pico-sdk"
+cmake -S . -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release -DFRANK_BOARD="$BOARD" \
+    -DPICO_SDK_PATH="$PICO_SDK_PATH" ${FRANK_SDK:+-DFRANK_SDK_PATH=$FRANK_SDK} ${OPTS[@]+"${OPTS[@]}"} \
+    > "$B.cmake.log" 2>&1 || { tail -20 "$B.cmake.log"; exit 1; }
+grep "frank-quake2: " "$B.cmake.log" | sed 's/^-- //'
+if ! ninja -C "$B" > "$B.build.log" 2>&1; then
+    grep -E "error|FAILED|undefined|overflow" "$B.build.log" | cut -c1-300 | head -20
+    echo "build failed: $B.build.log" >&2; exit 1
 fi
-
-echo "Building frank-quake2: Board=$BOARD CPU=${CPU}MHz PSRAM=${PSRAM}MHz Flash=${FLASH}MHz Audio=$AUDIO"
-
-rm -rf ./build
-mkdir build
-cd build
-cmake -DPICO_PLATFORM=rp2350 \
-      -DBOARD_VARIANT=$BOARD \
-      -DCPU_SPEED=$CPU \
-      -DPSRAM_SPEED=$PSRAM \
-      -DFLASH_SPEED=$FLASH \
-      -DAUDIO_TYPE=$AUDIO \
-      ..
-make -j8
+grep -E "warning:" "$B.build.log" | grep -v "pico-sdk/\|frank-sdk/" || true
+grep -E "^ +(RAM|PSRAM):" "$B.build.log" | sed 's/^ */  /'
+ls -1 "$B"/*.uf2

@@ -39,6 +39,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 unsigned scr_us[6];
 static int scr_t2d;
 int QG_Microseconds (void);
+void QG_BeginFrame (void);	// RP2350: the platform, before each picture
 #include "../qcommon/q_perf.h"
 
 float		scr_con_current;	// aproaches scr_conlines at scr_conspeed
@@ -659,6 +660,7 @@ void SCR_TimeRefresh_f (void)
 
 	if (Cmd_Argc() == 2)
 	{	// run without page flipping
+		QG_BeginFrame ();
 		re.BeginFrame( 0 );
 		for (i=0 ; i<128 ; i++)
 		{
@@ -674,6 +676,7 @@ void SCR_TimeRefresh_f (void)
 		{
 			cl.refdef.viewangles[1] = i/128.0*360.0;
 
+			QG_BeginFrame ();
 			re.BeginFrame( 0 );
 			re.RenderFrame (&cl.refdef);
 			re.EndFrame();
@@ -1339,6 +1342,7 @@ void SCR_UpdateScreen (void)
 	{
 		{
 			int t0 = QG_Microseconds ();
+			QG_BeginFrame ();	// RP2350: the loading page goes
 			re.BeginFrame( separation[i] );
 			scr_us[0] += QG_Microseconds () - t0;
 		}
