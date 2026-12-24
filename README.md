@@ -1,6 +1,8 @@
-# FRANK QUAKE II
+<a href="https://frank2350.com/"><img src="https://raw.githubusercontent.com/rh1tech/frank/master/.github/frank-banner.svg" alt="FRANK: small boards that run old computers and consoles. frank2350.com, rh1.tech, by Mikhail Matveev" width="100%"></a>
 
-Official page: **[frank.rh1.tech](https://frank.rh1.tech/)** — hub for all FRANK boards and firmware.
+<p align="center"><a href="https://frank2350.com/"><b>frank2350.com</b></a> · <a href="https://frank2350.com/firmware">All firmware</a> · <a href="https://rh1.tech/">rh1.tech</a></p>
+
+# FRANK QUAKE II
 
 FRANK Quake II is [Quake II](https://en.wikipedia.org/wiki/Quake_II) for the Raspberry Pi Pico 2 (RP2350), for the FRANK boards. The engine is the ESP32-S3 port ([recrof/Quake2-ESP32S3](https://github.com/recrof/Quake2-ESP32S3), id Software's source through quake2generic) with the software renderer and the game (baseq2) linked in; the board's side is [frank-sdk](https://github.com/rh1tech/frank-sdk).
 
