@@ -184,7 +184,7 @@ bool q2_assets_check(const char *gamedir, const char *rebuild_flag, int *n) {
 void q2_assets_build(const char *gamedir, const char *rebuild_flag) {
     q2_ui_build(0, 0);
     q2_mem_lend(true);   /* the builder works in the C heap */
-    printf("Building the models and skins in flash from the paks (once, about 90 seconds)...\n");
+    printf("Building the models and skins in flash from the paks (once, about four minutes)...\n");
     writer_t w = {.sector = -1, .percent = -1, .t0 = time_us_32()};
     printf("  reading the paks   ");
     assetwriter_t writer = {write_cb, progress_cb, &w};

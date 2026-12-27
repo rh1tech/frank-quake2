@@ -265,7 +265,7 @@ void QG_BeginFrame(void) {
 void q2_ui_build(int percent, unsigned seconds) {
     static bool up;
     if (!up) {
-        page("Preparing the models", "Once for these game files: about two minutes. Do not switch off.");
+        page("Preparing the models", "Once for these game files: about four minutes. Do not switch off.");
         gfx_target(ui_back);
         gfx_fill(BAR_X - 3, BAR_Y - 3, BAR_W + 6, BAR_H + 6, C_GREY_MID);
         gfx_fill(BAR_X - 2, BAR_Y - 2, BAR_W + 4, BAR_H + 4, C_BLACK);

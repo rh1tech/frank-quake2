@@ -21,7 +21,7 @@ One HDMI image a board. **8 MB of PSRAM is required**, and 16 MB of flash is bes
 | FRANK M1 / Murmulator 1.x | `m1_frank-quake2` |
 | NA, NB, FZ, FN, Z0, OP, AF, OL, PB | `<board>_frank-quake2` |
 
-Only the M2 has been run with this version; the other images build, but nobody has tried them yet.
+Only the M2 and the Z0 have been run with this version; the other images build, but nobody has tried them yet.
 
 ## Features
 
@@ -44,7 +44,7 @@ Only the M2 has been run with this version; the other images build, but nobody h
    /quake2/baseq2/pak2.pak
    ```
 
-3. Start the board. The first start builds the models and skins into flash from the paks (about 90 seconds, once) and restarts; then the game starts.
+3. Start the board. The first start builds the models and skins into flash from the paks (about four minutes, once) and restarts; then the game starts.
 
 No game data is included here or in the releases. Saves and `config.cfg` are written to `/quake2/baseq2/`, the F12 settings to `/frank-quake2.ini`. `/quake2/args.txt` adds to the command line (e.g. `+map base1`).
 
