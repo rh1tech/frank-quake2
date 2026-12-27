@@ -73,9 +73,10 @@
       "controls": "USB keyboard and mouse: arrows move, Ctrl fire, Space jump, Esc menu.",
       "cover": "cover.png",
       "coverCredit": {
-        "source": "[Quake2box.jpg](https://en.wikipedia.org/wiki/File:Quake2box.jpg)",
-        "author": "id Software / Activision",
-        "licence": "box art, copyright publisher, used for identification"
+        "source": "`frank-quake2/frank/screens/screen1.png`",
+        "author": "Mikhail Matveev",
+        "licence": "the picture in it: the game's or system's owners, used for identification",
+        "notes": "the firmware's own screen; screenshot mode"
       },
       "launcher": {
         "since": "2.00"
