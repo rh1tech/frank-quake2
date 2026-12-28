@@ -190,7 +190,7 @@ void q2_input_poll(void) {
     int x = 0, y = 0, wheel = 0;
     uint8_t b = mouse_buttons;
     frank_input_mouse(&x, &y, &wheel, &b);
-    mouse_dx += x, mouse_dy += y;
+    mouse_dx += x, mouse_dy -= y;   /* frank-sdk: up is +, the engine: down */
     for (int i = 0; i < 3; i++)
         if ((b ^ mouse_buttons) >> i & 1) Quake2_SendKey(K_MOUSE1 + i, b >> i & 1);
     mouse_buttons = b;
