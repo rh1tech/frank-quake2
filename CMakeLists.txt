@@ -61,11 +61,11 @@ if(NOT FRANK_VIDEO_OUT STREQUAL "hdmi" OR FRANK_HDMI_BACKEND STREQUAL "murm")
 endif()
 
 # The clocks: 378 MHz at least, 504 by default. The image starts at the safe
-# ones, 378 / 66 / 66 MHz (CPU / PSRAM / flash); the settings' (504 and the
+# ones, 504 / 66 / 66 MHz (CPU / PSRAM / flash; not 378: many TVs take no HDMI from it); the settings' (504 and the
 # board's own memory speeds) are put to work at the start (q2_cfg.c).
 # PIO HDMI wants a multiple of 252: 504 only.
 set(QUAKE2_CPU_FIXED 0)
-set(CPU_SPEED 378)
+set(CPU_SPEED 504)
 set(QUAKE2_PIO 0)
 if(FRANK_HDMI_BACKEND MATCHES "^(pio|lut)$" OR FRANK_BOARD MATCHES "^(M1|Z0)$")
     set(CPU_SPEED 504)

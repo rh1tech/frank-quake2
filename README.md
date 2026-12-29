@@ -93,7 +93,7 @@ git submodule update --init
 ./release.sh 2.00          # every board's image, into release/
 ```
 
-The CPU starts at 378 MHz and goes to the settings' clock, 504 MHz by default; the boards whose HDMI is made by the PIO run at 504 only.
+The CPU starts at 504 MHz (many TVs take no HDMI from 378), and a start that fails comes back to it; 378 MHz can be chosen in the settings; the boards whose HDMI is made by the PIO run at 504 only.
 
 On the development build's console `~C help~` lists the commands and `~BOOT~` goes to BOOTSEL; other lines go to the Quake console.
 
